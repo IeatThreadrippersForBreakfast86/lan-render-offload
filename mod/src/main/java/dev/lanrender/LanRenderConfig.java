@@ -1,0 +1,99 @@
+package dev.lanrender;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+
+import java.io.IOException;
+import java.io.Reader;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+/**
+ * JSON configuration at config/lanrender.json. System properties
+ * lanrender.host, lanrender.port, lanrender.token and lanrender.enabled
+ * override the file values.
+ */
+public final class LanRenderConfig {
+    public boolean enabled = true;
+    public String receiverHost = "127.0.0.1";
+    public int receiverPort = 25570;
+    public String token = "";
+    public boolean failOpen = true;
+    public int connectTimeoutMs = 300;
+    public int requestTimeoutMs = 3000;
+    public int autoReconnectMs = 2000;
+    public boolean compression = true;
+
+    public static LanRenderConfig load(Path configDir) {
+        Path file = configDir.resolve("lanrender.json");
+        Gson gson = new GsonBuilder().setPrettyPrinting().create();
+        LanRenderConfig config = new LanRenderConfig();
+        if (Files.exists(file)) {
+            try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+                LanRenderConfig parsed = gson.fromJson(reader, LanRenderConfig.class);
+                if (parsed != null) {
+                    config = parsed;
+                }
+            } catch (Exception e) {
+                LanRenderMod.LOGGER.warn("Could not read {}. Using defaults: {}", file, e.toString());
+            }
+        }
+        config.clamp();
+        try {
+            Files.createDirectories(configDir);
+            try (Writer writer = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
+                gson.toJson(config, writer);
+            }
+        } catch (IOException e) {
+            LanRenderMod.LOGGER.warn("Could not write {}: {}", file, e.toString());
+        }
+        // Apply JVM property overrides after writing so launch flags do not
+        // overwrite the values stored in the config file.
+        config.applyOverrides();
+        config.clamp();
+        return config;
+    }
+
+    private void clamp() {
+        if (receiverHost == null || receiverHost.isBlank()) {
+            receiverHost = "127.0.0.1";
+        }
+        receiverHost = receiverHost.trim();
+        if (receiverPort < 1 || receiverPort > 65535) {
+            receiverPort = 25570;
+        }
+        if (token == null) {
+            token = "";
+        }
+        connectTimeoutMs = Math.max(50, connectTimeoutMs);
+        requestTimeoutMs = Math.max(100, requestTimeoutMs);
+        autoReconnectMs = Math.max(100, autoReconnectMs);
+    }
+
+    private void applyOverrides() {
+        String host = System.getProperty("lanrender.host");
+        if (host != null && !host.isBlank()) {
+            receiverHost = host.trim();
+        }
+        String port = System.getProperty("lanrender.port");
+        if (port != null && !port.isBlank()) {
+            try {
+                int parsed = Integer.parseInt(port.trim());
+                if (parsed >= 1 && parsed <= 65535) {
+                    receiverPort = parsed;
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        String tokenOverride = System.getProperty("lanrender.token");
+        if (tokenOverride != null && !tokenOverride.isBlank()) {
+            token = tokenOverride;
+        }
+        String enabledOverride = System.getProperty("lanrender.enabled");
+        if (enabledOverride != null && !enabledOverride.isBlank()) {
+            enabled = Boolean.parseBoolean(enabledOverride.trim());
+        }
+    }
+}
