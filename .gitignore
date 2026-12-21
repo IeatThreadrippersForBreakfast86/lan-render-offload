@@ -1,0 +1,28 @@
+# Toolchains and local caches
+.toolchain/
+.gradle/
+build/
+run/
+run-data/
+logs/
+*.log
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.settings/
+.classpath
+.project
+
+# Go receiver build output and local release copies
+receiver/bin/
+receiver/dist/
+receiver/*.exe
+receiver/*.test
+*.out
+release/
+
+# OS
+.DS_Store
+Thumbs.db
