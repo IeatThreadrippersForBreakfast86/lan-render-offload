@@ -31,16 +31,18 @@ What was **not** checked:
 
 - Client PC (Lubuntu or other): Minecraft 1.21.1 with NeoForge 21.1.268 or
   newer 1.21.1 build, Java 21.
-- Receiver PC (Windows 11 x64): `lanrender-receiver.exe` from the release
-  assets, or Go 1.22+ to build it. Linux is also supported for testing.
+- Receiver PC (Windows 11 x64): `lanrender-receiver.exe`, built with
+  `receiver/build-windows.bat` (Go 1.22+), or a copy supplied with the project.
+  Linux is also supported for testing.
 - Both PCs on the same LAN. TCP port 25570 by default.
 
 ## Quick start
 
 ### 1. Start the receiver on Windows 11
 
-Put `lanrender-receiver.exe` and `run-receiver.bat` in one folder and
-double-click `run-receiver.bat`, or run:
+Build `lanrender-receiver.exe` with `receiver/build-windows.bat`, or use the
+prebuilt copy supplied with the project. Put `lanrender-receiver.exe` and
+`run-receiver.bat` in one folder and double-click `run-receiver.bat`, or run:
 
 ```bat
 lanrender-receiver.exe -listen :25570 -token change-me
