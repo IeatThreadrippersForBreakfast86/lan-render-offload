@@ -302,11 +302,11 @@ func encodeTestRequest(req *DrawRequest) []byte {
 	w.i32(int32(req.ExplicitIndexCount))
 	w.i32(int32(len(req.Elements)))
 	for _, e := range req.Elements {
-		w.u8((e.Offset))
-		w.u8((e.Type))
-		w.u8((e.Usage))
-		w.u8((e.UVIndex))
-		w.u8((e.Count))
+		w.u8(e.Offset)
+		w.u8(e.Type)
+		w.u8(e.Usage)
+		w.u8(e.UVIndex)
+		w.u8(e.Count)
 	}
 	w.i32(int32(len(req.VertexData)))
 	w.bytes(req.VertexData)

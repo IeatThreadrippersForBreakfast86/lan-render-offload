@@ -192,12 +192,11 @@ Java 21 and Gradle 9.2.1 are required. On a normal PC:
 ```bash
 cd mod
 gradle build --no-daemon
-# or, when the wrapper jar is present:
-./gradlew build --no-daemon
 ```
 
-If the wrapper jar is missing, create it once with
-`gradle wrapper --gradle-version 9.2.1`.
+The Gradle wrapper jar is not stored in this repository. To add a wrapper,
+run `gradle wrapper --gradle-version 9.2.1` once in `mod/`; after that
+`./gradlew build --no-daemon` works.
 
 On a machine with little RAM, add `CI=true` to skip decompilation:
 
@@ -206,7 +205,7 @@ CI=true gradle build --no-daemon
 ```
 
 The mod jar is written to `mod/build/libs/lanrender-0.1.0.jar`. The JUnit tests
-(`CI=true ./gradlew test --no-daemon`) include a live socket test against
+(`CI=true gradle test --no-daemon`) include a live socket test against
 `receiver/dist/lanrender-receiver`; build the receiver first or that test is
 skipped.
 

@@ -15,6 +15,11 @@ logs/
 .classpath
 .project
 
+# Local Gradle wrapper (generate with: gradle wrapper --gradle-version 9.2.1)
+/mod/gradlew
+/mod/gradlew.bat
+/mod/gradle/wrapper/
+
 # Go receiver build output and local release copies
 receiver/bin/
 receiver/dist/
