@@ -31,8 +31,8 @@ Current versions and targets:
 | --- | --- | --- |
 | Mod | 0.2.0 | Minecraft 1.21.1, NeoForge 21.1.268, Java 21 |
 | Receiver | v2 (protocol version 2) | Windows 11 x64 (Go builds for any OS) |
-| `prism-offline` | 1.3.0 | Windows 11 builder/server; Linux x64 binary also builds |
-| LAN Render Kit (Android app) | 1.2.0 | Android 8.0+ (API 26+), package `org.lanrender.offlinekit` |
+| `prism-offline` | 1.4.0 | Windows 11 builder/server and pairing helper; Linux x64 binary also builds |
+| LAN Render Kit (Android app) | 1.3.0 | Android 8.0+ (API 26+), package `org.lanrender.offlinekit` |
 
 GitHub repository:
 `https://github.com/IeatThreadrippersForBreakfast86/lan-render-offload`
@@ -132,8 +132,12 @@ offline.
 - Run as an Android foreground service with progress and a final notification.
 - Cancel a build and remove the partial ZIP.
 - Serve the offline package from the Windows 11 PC with no internet on that PC.
-- Render the Lubuntu laptop install script on the fly with the Windows 11 PC's
-  LAN address and the chosen receiver token.
+- Start the render receiver and the package server together in one window with
+  one token, so pairing needs no second program or token copy.
+- Render the Lubuntu laptop install script and pairing command on the fly with
+  the Windows 11 PC's LAN address, receiver port and chosen token.
+- Pair an existing LanRender instance with one `--pair-only` line without a
+  download or reinstall; worlds and valid flat config keys stay unchanged.
 - Resume interrupted package downloads over HTTP Range.
 - Build the patched NeoForge client files on the Lubuntu laptop without
   internet by running five NeoForge processors with the bundled Java 21.
@@ -208,11 +212,13 @@ Phone (internet)
       v
 Windows 11 PC (no internet)
   Unzipped kit: prism-pack.tar + prism-offline.exe + receiver + scripts
-  prism-offline serve listens on TCP 25571
+  START-HERE.bat runs prism-offline serve with -receiver
+  one window listens on TCP 25570 (receiver) and TCP 25571 (package server)
       |
       |  /install-a8.sh and /prism-pack.tar over HTTP on the LAN
       v
 Lubuntu laptop (A8, no internet)
+  one-line install downloads and pairs, or --pair-only updates an existing config
   install-a8.sh copies libraries and assets into Prism on this laptop
   installs bundled Java 21 into Prism
   runs 5 NeoForge processors locally to build patched client files
@@ -630,19 +636,27 @@ internet, with these differences:
 `prism-offline serve` is a small Go HTTP server on port 25571. It needs no
 internet and serves:
 
-- `/` - plain text status page with package name and size, default receiver
-  address and token, and the two A8 commands.
+- `/` - plain text status page with package name and size, package server URL,
+  receiver address and token, and two one-line A8 commands (install and
+  `--pair-only`).
 - `/install-a8.sh` - the install template rendered with the server URL, Windows
-  11 PC host and token.
+  11 PC host, receiver port and token.
 - `/prism-pack.tar` - the package file through `http.ServeFile`, which
   supports HTTP Range for resumed downloads.
+
+With `-receiver <exe>`, the same process starts the render receiver with the
+same token on `-receiver-port` (default 25570), keeps its logs in the same
+window, and stops it on exit. If the receiver port is already in use, `serve`
+fails with a clear message and closes the package server port again. The kit's
+`START-HERE.bat` passes `-receiver` and `-receiver-port`, so pairing needs one
+window and no token copy.
 
 The server detects LAN IPv4 addresses without sending internet traffic: a UDP
 dial to a documentation address finds the outgoing interface address, and
 interface addresses are added as fallbacks. Private addresses are preferred.
 `-host` overrides detection. `-token` must match `[A-Za-z0-9._-]{1,128}` and is
-written into the install script and printed. The HTTP server itself has no
-password and no TLS.
+written into the install script, passed to the receiver, and printed. The HTTP
+server itself has no password and no TLS.
 
 ### The Lubuntu laptop install script
 
@@ -650,8 +664,9 @@ password and no TLS.
 `prism-offline/install-a8.sh.tmpl`. Its defaults come from the Windows 11 PC
 server; options override them. Main behavior:
 
-1. Validate the token, receiver host and server URL. Require `tar` and `curl`
-   or `wget`.
+1. Validate the token, receiver host, receiver port and server URL. Require
+   `awk`, `tar` and `curl` or `wget`. With `--pair-only`, require only an
+   existing `LanRender-1.21.1` instance and skip the package download.
 2. Find the Prism data folder (`$XDG_DATA_HOME/PrismLauncher`,
    `~/.local/share/PrismLauncher`, or the Flatpak data path), or accept
    `--prism-dir`. Refuse to overwrite an existing instance unless
@@ -679,10 +694,19 @@ server; options override them. Main behavior:
    package. All processor libraries are already in `libraries/`.
 7. Copy the instance files into `<Prism data>/instances/LanRender-1.21.1`,
    write `instance.cfg` with the bundled `JavaPath` and tuned G1GC `JvmArgs`,
-   and write `minecraft/config/lanrender.json` with the receiver host, port
-   25570, token, `failOpen: true`, the custom engine keys and tuned G1GC
-   `JvmArgs`. With `--local-engine`, set `enabled: false`.
+   and write `minecraft/config/lanrender.json` with the receiver host, receiver
+   port (default 25570), token, `failOpen: true` and the custom engine keys.
+   With `--local-engine`, set `enabled: false`.
 8. Remove the unpack folder and, unless `--keep-cache` is given, the tar.
+
+With `--pair-only`, the script skips steps 3 to 8. It finds the existing
+instance, updates only `enabled` (set to `true`), `receiverHost`, `receiverPort`
+and `token` in `minecraft/config/lanrender.json`, and prints the config path. A
+small POSIX awk parser keeps the other flat scalar JSON keys and their values.
+If the config is missing, it writes a fresh default config with the pairing
+values. If the file cannot be parsed (for example nested objects, arrays, broken
+JSON or trailing content), it says so and writes a fresh config, so other keys
+return to defaults. No package download happens and worlds are not touched.
 
 ### Why five local processors are enough
 
@@ -808,11 +832,26 @@ Checked in the build environment (Lubuntu VM, no display):
   expansion, frame compression, request codecs, batch request and response
   codecs, mesh cache reuse, mesh revision replacement, AABB culling and compact
   output.
-- `prism-offline` 1.3.0 builds and its 6 Go tests pass: Maven mapping, safe
-  path join, rendered install script checks (including `--local-engine`, custom
-  engine config keys, JVM args, the five offline processor steps, absence of
-  `DOWNLOAD_MOJMAPS` and absence of bundled performance mods), token/host
-  validation, ZIP entry extraction and tar path traversal rejection.
+- `prism-offline` 1.4.0 builds and its 11 Go tests pass: Maven mapping, safe
+  path join, rendered install script checks (including `--local-engine`,
+  `--pair-only`, receiver port, custom engine config keys, JVM args, the five
+  offline processor steps, absence of `DOWNLOAD_MOJMAPS` and absence of bundled
+  performance mods), token/host validation, receiver/serve option validation,
+  the `--pair-only` script against pretty, compact and missing configs, invalid
+  configs (nested objects, arrays, broken JSON, trailing content) and a missing
+  instance, ZIP entry extraction and tar path traversal rejection.
+- The Linux `prism-offline` 1.4.0 build ran with the real Linux receiver and a
+  fake 101 MiB package. `serve -receiver` started both on custom ports in one
+  window, served the one-line install and `--pair-only` commands, and stopped
+  the receiver on exit. Killing the receiver made `serve` close the package
+  port and exit with an error. `install-a8.sh --pair-only` updated a fake Prism
+  config and kept `terrainEngine`, `abTiming` and unknown flat keys. It also
+  handled a compact flat JSON config, wrote a fresh config when the file was
+  missing, warned and wrote fresh defaults when the config had a nested object,
+  array, broken JSON or trailing content, failed clearly when the instance was
+  missing, and rejected `--local-engine` with `--pair-only`. A receiver port
+  already in use made `serve` fail with a
+  clear error and close the package server port again.
 - A full package build ran on the VM. All libraries and 3890 asset objects
   were downloaded and checked, the official NeoForge installer ran headless,
   and `prism-pack.tar` was created (4081 files, 1043 MiB). The tar contains
@@ -825,10 +864,13 @@ Checked in the build environment (Lubuntu VM, no display):
   only `lanrender-0.2.0.jar` in `mods/` and wrote `enabled: true` with the
   receiver host and token. The rendered `install-a8.sh --local-engine` did the
   same local install from the served package.
-- The new `android-app/build-apk.sh` built `release/lanrender-kit.apk` 1.2.0
-  (7,992,279 bytes, debug-signed, v2/v3 signature verified). It embeds the
-  updated kit README and does not download third-party performance mods. It
-  was not installed on an emulator or a phone.
+- The updated `android-app/build-apk.sh` built `release/lanrender-kit.apk`
+  1.3.0, versionCode 4 (4,789,207 bytes, SHA-256
+  `547fcaa7d64299dd1663d976d08c6554979140962b2da29c42772a52aeaf6665`,
+  debug-signed, v2/v3 signature verified). Its `START-HERE.bat`, `README.txt`,
+  `lanrender-receiver.exe`, `prism-offline.exe` and `lanrender-0.2.0.jar` assets
+  match the release files and kit sources. It does not download third-party
+  performance mods. It was not installed on an emulator or a phone.
 - The desktop `KitBuilderCli` completed a full kit run: it downloaded 4066
   files (976 MiB), wrote a 1,038,871,829-byte ZIP in 22 s, and produced a
   4073-entry `prism-pack.tar` with no `performance-mods` folder and the new
@@ -853,8 +895,10 @@ Not checked:
   installers were not run on the real Lubuntu laptop. The package server and
   install scripts ran on the Linux VM. `prism-offline.exe` and the Windows kit
   files were cross-compiled for Windows but were not run on Windows.
-- The `.bat` files were not run on Windows; the package server was run as the
-  Linux build of the same Go code.
+- The `.bat` files were not run on Windows; the package server and receiver
+  start path were run as the Linux builds of the same Go code. Quoting in
+  `START-HERE.bat` and `run-prism-offline.bat`, and Ctrl+C cleanup of the child
+  receiver on Windows, remain unverified.
 - The new APK was not installed on an emulator or a physical phone. The Cancel
   action and the low-storage error path were not exercised.
 - The offline launch stopped at window creation on the VM, so Minecraft loading
