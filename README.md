@@ -43,6 +43,29 @@ What was checked in the build environment (Lubuntu VM, no display):
   `Cache Hit!` for all six NeoForge processors and started ModLauncher 11.0.5.
   It then stopped at `glfwInit failed` because this VM has no display. This
   shows that the first launch needs no downloads up to window creation.
+- `prism-offline` 1.1.0 and `install-a8.sh` can also build the patched NeoForge
+  client files on the A8 without internet. The script seeds the Mojang
+  mappings file and runs five of the six installer processors with the bundled
+  Java 21; the sixth (`DOWNLOAD_MOJMAPS`) is not run. On this VM the five
+  offline steps took about 14 s and produced files byte-identical to the
+  official installer, including both `.cache` files. ForgeWrapper then reported
+  `Cache Hit!` for all six processors and started ModLauncher with dead proxies.
+- The Android kit app (`release/lanrender-kit.apk`, 7.9 MB, debug-signed) builds
+  with `android-app/build-apk.sh`. It was installed and run on an Android 14
+  (API 34) x86_64 emulator. The full flow worked: notification permission, the
+  system file picker (saved `lanrender-offline-kit.zip` in Downloads), the
+  foreground service downloaded 4066 files (976 MiB) and wrote a 1,038,845,373
+  byte ZIP in about 45 s, the UI showed "Kit ZIP saved." and posted the final
+  notification. The ZIP passed `unzip -t`, and its `prism-pack.tar` had the same
+  SHA-256 as a kit produced by the same `KitBuilder` code on a desktop JVM (4073
+  tar entries: 175 libraries, 3890 asset objects, instance files, Java 21
+  runtime, mappings and `data/client.lzma`). After unzipping the desktop kit,
+  the Linux build of `prism-offline serve` served it, and the A8 installer
+  completed in 24 s on a fake Prism folder: 183 library files and 3891 asset
+  files matched the reference build byte-for-byte. Launching ForgeWrapper from
+  that installed layout with the A8 Java 21 runtime and dead proxies gave
+  `Cache Hit!` six times and started ModLauncher; it stopped at `glfwInit failed`
+  (no display).
 
 What was **not** checked:
 
@@ -52,8 +75,13 @@ What was **not** checked:
   screen.
 - Prism Launcher itself was not installed or opened in this environment, and
   the offline installer was not run on the real A8. The package server and
-  install script ran on this Linux VM. `prism-offline.exe` was cross-compiled
-  for Windows but was not run on Windows.
+  install script ran on this Linux VM. `prism-offline.exe` and the Windows kit
+  files were cross-compiled for Windows but were not run on Windows.
+- The Android app was not run on a physical phone; it was run on the API 34
+  x86_64 emulator described above. The Cancel action and the low-storage error
+  path were not exercised.
+- The `.bat` files were not run on Windows; the package server was run as the
+  Linux build of the same Go code.
 - The offline launch stopped at window creation on the VM, so Minecraft
   loading after that point and in-game behavior with LanRender remain
   unverified.
@@ -134,10 +162,61 @@ Keys missing from an existing file take their default values.
 
 Prism Launcher downloads game files over HTTPS and checks their hashes, so a
 plain LAN file server cannot answer Prism's download requests directly. Instead,
-`prism-offline` builds the full set of files on the laptop and serves one
-package to the A8. The A8 installer copies those files into the Prism data
-folder and adds a ready-to-use instance. Prism then needs no downloads and no
-internet access.
+a kit holds every file plus a small package server. The A8 installer copies the
+files into the Prism data folder and adds a ready-to-use instance. Prism then
+needs no downloads and no internet access.
+
+### Steps with the Android app (no internet on the laptop)
+
+Use this when the Windows laptop has **no internet**. The phone does all the
+internet downloads and makes one ZIP.
+
+1. Install `lanrender-kit.apk` on an Android 8.0+ phone and start **LAN Render
+   Kit**. Tap **Create kit ZIP** and choose a save location such as Downloads.
+   The phone needs Wi-Fi and internet. It downloads Minecraft 1.21.1, NeoForge
+   21.1.268, all 3890 asset objects, Java 21 and LanRender 0.2.0, then writes
+   one ZIP of about 1 GB. Keep the app open or in the background; it runs a
+   foreground service with a progress notification. Allow notifications if
+   Android asks.
+2. Copy the ZIP to the Windows laptop and unzip the whole folder. Double-click
+   `START-HERE.bat` and keep the window open. If Windows Firewall asks, allow
+   access on private networks. The window shows a LAN URL (for example
+   `http://192.168.1.50:25571`) and two commands. The laptop needs no internet.
+3. On the A8 (same LAN), close Prism Launcher and run the two commands from the
+   laptop window:
+
+   ```bash
+   curl -fsSL http://192.168.1.50:25571/install-a8.sh -o install-a8.sh
+   bash install-a8.sh
+   ```
+
+   The A8 downloads the package over LAN and installs the libraries, assets,
+   Java 21 runtime and instance. It also builds the last NeoForge client files
+   locally with the bundled Java 21, without internet: the kit supplies the
+   Mojang mappings file and `data/client.lzma`, and the script runs five
+   NeoForge processors on disk. The script finds the Prism data folder (or use
+   `--prism-dir`). Options: `--host <laptop-ip>`, `--token <token>`, `--server
+   <url>`, `--prism-dir <path>`, `--replace-instance`, `--keep-cache`. Keep the
+   laptop server running until the download ends.
+4. On the laptop, double-click `run-receiver.bat` with the same token (default
+   `change-me`). Keep that window open too. On the A8, start Prism Launcher,
+   select `LAN Render 1.21.1`, open Launch and click **Launch Offline**, then
+   open a single-player world.
+
+The kit ZIP contains:
+
+- `prism-pack.tar`: libraries, 3890 asset objects, the Java 21 runtime for Linux
+  x64 (Eclipse Temurin JRE), the `LanRender-1.21.1` instance files, the mod,
+  the Mojang mappings file and `data/client.lzma` (about 0.96 GB).
+- `prism-offline.exe` and `START-HERE.bat`: package server for Windows.
+- `lanrender-receiver.exe` and `run-receiver.bat`: render receiver for Windows.
+- `README.txt`: short steps.
+
+### Alternative: build the package on the laptop (laptop has internet)
+
+If the laptop has internet, `prism-offline.exe` can build the package itself
+and serve it. In that case the patched NeoForge client files are already in
+the tar and the A8 skips the local processor step.
 
 The package contains:
 
@@ -149,7 +228,7 @@ The package contains:
   `lanrender-0.2.0.jar` and a `config/lanrender.json` with the receiver address
   and token.
 
-### Steps
+### Steps (laptop builds the package)
 
 1. On the Windows laptop, put these files in one folder: `prism-offline.exe`,
    `run-prism-offline.bat` and `lanrender-0.2.0.jar`. The laptop needs internet
@@ -192,10 +271,12 @@ internet access. Run `prism-offline.exe help` for all flags.
 
 Notes:
 
-- The first build needs internet on the laptop. On the A8, no internet is
-  needed; the package and script come from the laptop.
-- The package is an uncompressed tar file of about 1.04 GB. During install the
-  A8 cache holds the archive and unpacked files, so allow about 2.2 GB free.
+- The phone app or `prism-offline build` needs internet; the A8 and the
+  laptop server need none. The phone needs about 1 GB free for the ZIP plus
+  about 150 MB of temporary space while it builds the ZIP.
+- The package is an uncompressed tar file of about 0.96-1.04 GB. During install
+  the A8 cache holds the archive and unpacked files, so allow about 2.2 GB
+  free. The phone kit ZIP is about 1.04 GB.
 - Do not run the A8 installer while Prism is open. A second run keeps the
   existing instance unless `--replace-instance` is given; that flag deletes the
   instance folder, including its worlds and settings.
@@ -402,12 +483,47 @@ not stored in git. The package (`prism-pack/prism-pack.tar`, about 1.04 GB) is
 built on the laptop by `prism-offline build` or `prism-offline run` and is not
 stored in git either.
 
+### Android kit app
+
+Needs JDK 21, Android SDK platform 34, build-tools 34.0.0 and `zip`. The APK is
+built without Gradle. Put `release/prism-offline.exe`, `release/lanrender-0.2.0.jar`
+and `release/lanrender-receiver.exe` in `release/`, then run:
+
+```bash
+ANDROID_SDK_ROOT=/path/to/android-sdk android-app/build-apk.sh
+```
+
+The script compiles the resources with `aapt2`, compiles the Java sources with
+`javac`, converts them with `d8`, aligns and signs with a local debug key, and
+writes `release/lanrender-kit.apk`. The signing key is `android-app/debug.keystore`
+(not in git); delete it to generate a new one. The app embeds `prism-offline.exe`,
+the receiver, the mod and the kit text files in its assets.
+
+The download/tar/zip code is in `android-app/src/org/lanrender/offlinekit/KitBuilder.java`
+and has no Android dependencies. It can be tested on a desktop JVM with the
+`org.json` jar and `android-app/tools/KitBuilderCli.java`:
+
+```bash
+javac --release 8 -cp json.jar -d /tmp/kitclasses \
+  android-app/src/org/lanrender/offlinekit/KitBuilder.java \
+  android-app/tools/KitBuilderCli.java
+java -cp /tmp/kitclasses:json.jar org.lanrender.offlinekit.KitBuilderCli \
+  out-kit.zip kitdir tmpdir
+```
+
+`kitdir` must hold `START-HERE.bat`, `README.txt`, `run-receiver.bat`,
+`mmc-pack.json`, `prism-offline.exe`, `lanrender-receiver.exe` and
+`lanrender-0.2.0.jar`. The Android build script stages these from
+`android-app/kit/` and `release/`.
+
 ## Repository layout
 
 - `mod/` - NeoForge 1.21.1 mod (Java 21, ModDevGradle 2.0.150).
 - `receiver/` - Go receiver app, tests, and build scripts.
 - `prism-offline/` - Go builder and LAN server that make an offline Prism
   package for the A8 PC, plus the A8 install script template.
+- `android-app/` - Android kit app (Java, no Gradle) that downloads everything
+  on a phone and writes the offline kit ZIP for an internet-free laptop.
 - `docs/PROTOCOL.md` - TCP wire protocol (version 2).
 - `LICENSE` - MIT.
 
