@@ -14,7 +14,7 @@ import (
 	"syscall"
 )
 
-const toolVersion = "1.0.0"
+const toolVersion = "1.1.0"
 
 func usage() {
 	fmt.Print(`prism-offline - offline Prism package builder and LAN server for LAN Render Offload
@@ -29,7 +29,8 @@ Usage:
   prism-offline build [-mod lanrender-0.2.0.jar] [-out prism-pack] [-jobs 16] [-keep]
       Build only. Needs internet on this PC (about 1.1 GB of downloads).
   prism-offline serve [-dir prism-pack] [-port 25571] [-token change-me] [-host IP]
-      Serve an existing package. Needs no internet.
+      Serve an existing package. Needs no internet. Also serves the kit made by
+      the LAN Render Kit Android app (tar next to prism-offline.exe).
   prism-offline version
   prism-offline help
 

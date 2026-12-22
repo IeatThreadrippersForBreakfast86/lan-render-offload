@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,6 +63,14 @@ func TestRenderInstallScript(t *testing.T) {
 	if !strings.Contains(out, "DEFAULT_TOKEN='change-me'") {
 		t.Error("token default missing from install script")
 	}
+	for _, step := range []string{"MCP_DATA", "MERGE_MAPPING", "jarsplitter", "AutoRenamingTool", "binarypatcher", "data/client.lzma"} {
+		if !strings.Contains(out, step) {
+			t.Errorf("install script is missing the offline step %q", step)
+		}
+	}
+	if strings.Contains(out, "--task DOWNLOAD_MOJMAPS") {
+		t.Error("install script must not run DOWNLOAD_MOJMAPS (it needs internet)")
+	}
 }
 
 func TestTokenAndHostPatterns(t *testing.T) {
@@ -91,5 +100,42 @@ func TestExtractTarGzRejectsTraversal(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "escape.txt")); err == nil {
 		t.Fatal("extracted file escaped the destination")
+	}
+}
+
+func TestExtractZipEntry(t *testing.T) {
+	dir := t.TempDir()
+	zipPath := filepath.Join(dir, "in.jar")
+	f, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	w, err := zw.Create("data/client.lzma")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("patch-data")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dir, "out", "client.lzma")
+	if err := extractZipEntry(zipPath, "data/client.lzma", dst); err != nil {
+		t.Fatalf("extractZipEntry: %v", err)
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "patch-data" {
+		t.Fatalf("extracted data = %q", got)
+	}
+	if err := extractZipEntry(zipPath, "data/missing", filepath.Join(dir, "out", "missing")); err == nil {
+		t.Fatal("extractZipEntry accepted a missing entry")
 	}
 }
