@@ -513,18 +513,7 @@ func buildPackage(ctx context.Context, opts buildOptions) (string, error) {
 	if err := copyFile(opts.ModJar, filepath.Join(modsDir, modJarName)); err != nil {
 		return "", fmt.Errorf("copy mod jar: %w", err)
 	}
-	// Fixed local performance engine for the A8. The jars go into a separate
-	// folder in the package and the installer copies them into mods/ only for
-	// local mode; Sodium owns terrain rendering and would conflict with the
-	// LAN offload chunk hook.
-	if err := validatePerformanceMods(performanceMods); err != nil {
-		return "", err
-	}
-	logStep("Downloading %d local performance engine mods (Sodium, Lithium, FerriteCore, ModernFix, ImmediatelyFast, EntityCulling, MoreCulling, Cloth Config, Dynamic FPS)...", len(performanceMods))
-	if err := downloadAll(ctx, stageDir, performanceMods, opts.Jobs, "performance mods"); err != nil {
-		return "", err
-	}
-	logStep("Prepared the Prism instance files (Minecraft %s, LWJGL %s, NeoForge %s, LanRender %s and %d performance mods).", mcVersion, lwjglVersion, neoVersion, modVersion, len(performanceMods))
+	logStep("Prepared the Prism instance files (Minecraft %s, LWJGL %s, NeoForge %s, LanRender %s with the custom local engine).", mcVersion, lwjglVersion, neoVersion, modVersion)
 
 	logStep("Packing %s ...", tarPath)
 	fileCount, err := createTar(stageDir, tarPath)
