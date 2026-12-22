@@ -5,6 +5,7 @@ import com.mojang.blaze3d.shaders.FogShape;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.VertexBuffer;
 import dev.lanrender.LanRenderMod;
+import dev.lanrender.client.arena.ArenaAllocator;
 import dev.lanrender.net.RemoteEngine;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.ShaderInstance;
@@ -24,27 +25,23 @@ import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.nio.ShortBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
-import java.util.LinkedHashSet;
 
 /**
- * Local terrain renderer used when LAN offload is off and local optimisations
- * are enabled. It replaces per-section VBO binds and per-section shader
- * uniform updates for solid, cutout and cutout_mipped terrain with region
- * arenas and one multi-draw call per region page.
+ * Classic local terrain renderer: 20-byte vertices in 8 x 4 x 8 section
+ * region pages. This is the fallback when {@code terrainEngine} is
+ * {@code "classic"}. The new {@code arena} engine is the default.
  *
- * <p>Chunk meshes are packed from vanilla 32-byte BLOCK vertices into 20-byte
- * vertices (37.5% smaller). Vertices are stored in shared GPU pages (160 KiB
- * standard pages, right-sized pages for large chunks) per 8 x 4 x 8 section
- * region. A shared quad index buffer is used for all
- * pages, so chunks share one draw call per page through
- * {@code glMultiDrawElementsBaseVertex}. Vanilla still receives the normal
- * VertexBuffer upload, so any unsupported mesh or failure can replay the
- * original draw.</p>
+ * <p>Each page holds up to 8192 vertices (160 KiB) of a region and uses the
+ * shared quad index buffer. Visible chunks are grouped per page with an
+ * intrusive linked list and a reusable array queue, so a frame does not build
+ * a set of pages or a list per page. One multi-draw call draws each touched
+ * page. The page allocator is the same primitive first-fit allocator used by
+ * the arena engine.</p>
  */
 public final class LocalTerrainRenderer {
-    /** Small pages keep VRAM waste low for regions with few visible chunks. */
     private static final int STANDARD_PAGE_VERTICES = 8192;
     private static final int MAX_PAGE_BYTES = TerrainVertexCodec.MAX_VERTICES * TerrainVertexCodec.VERTEX_BYTES;
     private static final int MAX_PAGE_DRAWS = 512;
@@ -52,11 +49,14 @@ public final class LocalTerrainRenderer {
 
     private static final IdentityHashMap<VertexBuffer, ChunkEntry> ENTRIES = new IdentityHashMap<>();
     private static final HashMap<RegionKey, Region> REGIONS = new HashMap<>();
-    private static final ArrayList<ChunkEntry> QUEUE = new ArrayList<>();
-    private static final LinkedHashSet<Page> TOUCHED_PAGES = new LinkedHashSet<>();
+    private static ChunkEntry[] queue = new ChunkEntry[1024];
+    private static int queueSize;
+    private static Page[] touched = new Page[128];
+    private static int touchedCount;
 
     private static boolean layerActive;
     private static int layerId = -1;
+    private static int layerToken;
     private static double camX;
     private static double camY;
     private static double camZ;
@@ -108,7 +108,8 @@ public final class LocalTerrainRenderer {
     }
 
     public static void beginLayer(@Nullable RenderType renderType, double x, double y, double z) {
-        QUEUE.clear();
+        queueSize = 0;
+        touchedCount = 0;
         if (!RemoteEngine.get().localTerrainEnabled()) {
             layerActive = false;
             layerId = -1;
@@ -122,13 +123,18 @@ public final class LocalTerrainRenderer {
         }
         layerActive = true;
         layerId = id;
+        layerToken++;
+        if (layerToken == 0) {
+            layerToken = 1;
+        }
         camX = x;
         camY = y;
         camZ = z;
     }
 
     public static void endLayer() {
-        QUEUE.clear();
+        clearLayerLists();
+        clearQueue();
         layerActive = false;
         layerId = -1;
     }
@@ -146,12 +152,13 @@ public final class LocalTerrainRenderer {
         try {
             for (Region region : REGIONS.values()) {
                 for (Page page : region.pages) {
-                    page.frameEntries.clear();
                     if (page.vao != 0) {
                         GlStateManager._glDeleteVertexArrays(page.vao);
+                        page.vao = 0;
                     }
                     if (page.vbo != 0) {
                         GlStateManager._glDeleteBuffers(page.vbo);
+                        page.vbo = 0;
                     }
                 }
             }
@@ -160,8 +167,11 @@ public final class LocalTerrainRenderer {
         } finally {
             ENTRIES.clear();
             REGIONS.clear();
-            QUEUE.clear();
-            TOUCHED_PAGES.clear();
+            for (int i = 0; i < touchedCount; i++) {
+                touched[i] = null;
+            }
+            touchedCount = 0;
+            clearQueue();
             layerActive = false;
             layerId = -1;
         }
@@ -172,8 +182,8 @@ public final class LocalTerrainRenderer {
     }
 
     /**
-     * Tries to queue one static chunk mesh for the local compact batch. Returns
-     * false to keep the stock VertexBuffer bind and draw for this chunk.
+     * Tries to queue one static chunk mesh for the classic compact batch.
+     * Returns false to keep the stock VertexBuffer bind and draw.
      */
     static boolean enqueue(VertexBuffer buffer, float ox, float oy, float oz) {
         if (!layerActive) {
@@ -190,12 +200,11 @@ public final class LocalTerrainRenderer {
             int sectionY = (int) Math.round(originY / 16.0D);
             int sectionZ = (int) Math.round(originZ / 16.0D);
 
-            // Frame cache hit: no RegionKey allocation on the hot path.
             ChunkEntry existing = ENTRIES.get(buffer);
             if (existing != null && existing.revision == revision && existing.layerId == layerId
                     && existing.sectionX == sectionX && existing.sectionY == sectionY
                     && existing.sectionZ == sectionZ) {
-                QUEUE.add(existing);
+                queueEntry(existing);
                 return true;
             }
             if (existing != null) {
@@ -206,9 +215,6 @@ public final class LocalTerrainRenderer {
             if (mesh == null) {
                 return false;
             }
-            // Adaptive upload pacing: when this frame has used its compact
-            // upload budget, keep the stock VBO draw for now. The compact
-            // mesh stays on the VertexBuffer and is retried next frame.
             if (!PerformanceEngine.tryReserveUpload(mesh.data.length)) {
                 return false;
             }
@@ -224,30 +230,72 @@ public final class LocalTerrainRenderer {
                 region = new Region(key);
                 REGIONS.put(key, region);
             }
-            Allocation allocation = allocate(region, vertexCount);
-            if (allocation == null) {
-                cleanupEmptyRegion(region);
-                return false;
+            Page page = null;
+            int startVertex = -1;
+            for (int i = 0; i < region.pages.size(); i++) {
+                Page candidate = region.pages.get(i);
+                startVertex = candidate.allocate(vertexCount);
+                if (startVertex >= 0) {
+                    page = candidate;
+                    break;
+                }
+            }
+            if (page == null) {
+                int capacity = Math.max(vertexCount, STANDARD_PAGE_VERTICES);
+                page = createPage(region, capacity);
+                startVertex = page.allocate(vertexCount);
+                if (startVertex < 0) {
+                    cleanupEmptyPage(page);
+                    return false;
+                }
             }
             try {
-                uploadPageData(allocation.page, mesh.data, allocation.startVertex, sectionIndex);
+                uploadPageData(page, mesh.data, startVertex, sectionIndex);
             } catch (Throwable t) {
-                allocation.page.release(allocation.startVertex, vertexCount);
-                cleanupEmptyPage(allocation.page);
+                page.release(startVertex, vertexCount);
+                cleanupEmptyPage(page);
                 throw t;
             }
 
             ChunkEntry entry = new ChunkEntry(buffer, revision, layerId, sectionIndex,
-                    sectionX, sectionY, sectionZ, key, allocation.page, allocation.startVertex,
-                    vertexCount / 4);
+                    sectionX, sectionY, sectionZ, page, startVertex, vertexCount / 4);
             ENTRIES.put(buffer, entry);
             remote.lanrender$setLocalTerrainMesh(null);
-            QUEUE.add(entry);
+            queueEntry(entry);
             return true;
         } catch (Throwable t) {
             logFailure("local terrain enqueue", t);
             return false;
         }
+    }
+
+    private static void queueEntry(ChunkEntry entry) {
+        if (entry.queuedToken == layerToken) {
+            return;
+        }
+        entry.queuedToken = layerToken;
+        if (queueSize == queue.length) {
+            queue = Arrays.copyOf(queue, queue.length * 2);
+        }
+        queue[queueSize++] = entry;
+
+        Page page = entry.page;
+        if (page.frameToken != layerToken) {
+            page.frameToken = layerToken;
+            page.frameHead = null;
+            page.frameTail = null;
+            if (touchedCount == touched.length) {
+                touched = Arrays.copyOf(touched, touched.length * 2);
+            }
+            touched[touchedCount++] = page;
+        }
+        entry.nextInPage = null;
+        if (page.frameTail == null) {
+            page.frameHead = entry;
+        } else {
+            page.frameTail.nextInPage = entry;
+        }
+        page.frameTail = entry;
     }
 
     /** Called when a VertexBuffer is closed. Safe from any thread. */
@@ -266,6 +314,7 @@ public final class LocalTerrainRenderer {
         try {
             ChunkEntry entry = ENTRIES.remove(buffer);
             if (entry != null) {
+                entry.removed = true;
                 Page page = entry.page;
                 page.release(entry.startVertex, entry.quads * 4);
                 cleanupEmptyPage(page);
@@ -276,26 +325,17 @@ public final class LocalTerrainRenderer {
     }
 
     static void flush(Matrix4f modelView, Matrix4f projection) {
-        if (!layerActive || QUEUE.isEmpty()) {
-            QUEUE.clear();
+        if (!layerActive || queueSize == 0) {
+            clearLayerLists();
+            clearQueue();
             return;
         }
         try {
-            TOUCHED_PAGES.clear();
-            for (int i = 0; i < QUEUE.size(); i++) {
-                ChunkEntry entry = QUEUE.get(i);
-                Page page = entry.page;
-                if (page.frameEntries.isEmpty()) {
-                    TOUCHED_PAGES.add(page);
-                }
-                page.frameEntries.add(entry);
-            }
-
             if (!ensureProgram()) {
                 replayStockAll();
                 return;
             }
-
+            ensureDrawScratch();
             int savedProgram = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
             int savedVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
             int savedActiveTexture = GlStateManager._getActiveTexture();
@@ -326,26 +366,31 @@ public final class LocalTerrainRenderer {
                 GL20.glUniform1i(locFogShape, fogShape == null ? 0 : fogShape.getIndex());
                 GL20.glUniform1f(locAlphaCutoff, layerId == 1 ? 0.1F : (layerId == 2 ? 0.5F : 0.0F));
 
-                for (Page page : TOUCHED_PAGES) {
-                    int count = page.frameEntries.size();
-                    if (count == 0) {
+                for (int i = 0; i < touchedCount; i++) {
+                    Page page = touched[i];
+                    if (page == null || page.frameToken != layerToken || page.frameHead == null) {
                         continue;
-                    }
-                    if (count > MAX_PAGE_DRAWS) {
-                        throw new IllegalStateException("too many terrain draws per page: " + count);
                     }
                     countsScratch.clear();
                     basesScratch.clear();
-                    pointersScratch.clear();
-                    for (int i = 0; i < count; i++) {
-                        ChunkEntry entry = page.frameEntries.get(i);
+                    int drawCount = 0;
+                    for (ChunkEntry entry = page.frameHead; entry != null; entry = entry.nextInPage) {
+                        if (entry.removed) {
+                            continue;
+                        }
+                        if (drawCount >= MAX_PAGE_DRAWS) {
+                            throw new IllegalStateException("too many terrain draws per page: " + drawCount);
+                        }
                         countsScratch.put(entry.quads * 6);
                         basesScratch.put(entry.startVertex);
-                        pointersScratch.put(0L);
+                        drawCount++;
+                    }
+                    if (drawCount == 0) {
+                        continue;
                     }
                     countsScratch.flip();
                     basesScratch.flip();
-                    pointersScratch.flip();
+                    pointersScratch.position(0).limit(drawCount);
 
                     GL20.glUniform3f(locRegionOrigin,
                             (float) (page.region.originX - camX),
@@ -364,12 +409,35 @@ public final class LocalTerrainRenderer {
             logFailure("local terrain draw", t);
             replayStockAll();
         } finally {
-            for (Page page : TOUCHED_PAGES) {
-                page.frameEntries.clear();
-            }
-            TOUCHED_PAGES.clear();
-            QUEUE.clear();
+            clearLayerLists();
+            clearQueue();
         }
+    }
+
+    private static void clearLayerLists() {
+        for (int i = 0; i < touchedCount; i++) {
+            Page page = touched[i];
+            if (page == null) {
+                continue;
+            }
+            if (page.frameToken == layerToken) {
+                page.frameToken = 0;
+                page.frameHead = null;
+                page.frameTail = null;
+                if (page.allocator.used() == 0) {
+                    cleanupEmptyPage(page);
+                }
+            }
+            touched[i] = null;
+        }
+        touchedCount = 0;
+    }
+
+    private static void clearQueue() {
+        for (int i = 0; i < queueSize; i++) {
+            queue[i] = null;
+        }
+        queueSize = 0;
     }
 
     private static void replayStockAll() {
@@ -380,8 +448,11 @@ public final class LocalTerrainRenderer {
             if (shader != null) {
                 shader.apply();
             }
-            for (int i = 0; i < QUEUE.size(); i++) {
-                ChunkEntry entry = QUEUE.get(i);
+            for (int i = 0; i < queueSize; i++) {
+                ChunkEntry entry = queue[i];
+                if (entry == null || entry.removed) {
+                    continue;
+                }
                 if (shader != null && shader.CHUNK_OFFSET != null) {
                     shader.CHUNK_OFFSET.set(
                             (float) (entry.sectionX * 16.0D - camX),
@@ -397,26 +468,6 @@ public final class LocalTerrainRenderer {
         } finally {
             RemoteRenderer.setBypassed(previousBypass);
         }
-    }
-
-    private static Allocation allocate(Region region, int vertexCount) {
-        for (int i = 0; i < region.pages.size(); i++) {
-            Page page = region.pages.get(i);
-            int start = page.allocate(vertexCount);
-            if (start >= 0) {
-                return new Allocation(page, start);
-            }
-        }
-        // Large chunks get their own right-sized page; normal chunks use a
-        // standard small page so sparsely populated regions waste little VRAM.
-        int capacity = Math.max(vertexCount, STANDARD_PAGE_VERTICES);
-        Page page = createPage(region, capacity);
-        int start = page.allocate(vertexCount);
-        if (start < 0) {
-            cleanupEmptyPage(page);
-            return null;
-        }
-        return new Allocation(page, start);
     }
 
     private static Page createPage(Region region, int capacity) {
@@ -435,24 +486,18 @@ public final class LocalTerrainRenderer {
             GL15.glBufferData(GL15.GL_ARRAY_BUFFER, (long) capacity * VERTEX_BYTES, GL15.GL_DYNAMIC_DRAW);
 
             if (quadEbo == 0) {
-                quadEbo = GlStateManager._glGenBuffers();
-                if (quadEbo == 0) {
+                int ebo = GlStateManager._glGenBuffers();
+                if (ebo == 0) {
                     throw new IllegalStateException("could not create shared quad index buffer");
                 }
-                GlStateManager._glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, quadEbo);
+                GlStateManager._glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, ebo);
                 GL15.glBufferData(GL15.GL_ELEMENT_ARRAY_BUFFER, buildQuadIndices(), GL15.GL_STATIC_DRAW);
+                quadEbo = ebo;
             } else {
                 GlStateManager._glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, quadEbo);
             }
 
-            GL30.glVertexAttribIPointer(0, 1, GL11.GL_UNSIGNED_INT, VERTEX_BYTES, 0L);
-            GL30.glVertexAttribIPointer(1, 1, GL11.GL_UNSIGNED_INT, VERTEX_BYTES, 4L);
-            GL30.glVertexAttribIPointer(2, 4, GL11.GL_UNSIGNED_BYTE, VERTEX_BYTES, 8L);
-            GL30.glVertexAttribIPointer(3, 2, GL11.GL_UNSIGNED_SHORT, VERTEX_BYTES, 12L);
-            GL30.glVertexAttribIPointer(4, 1, GL11.GL_UNSIGNED_INT, VERTEX_BYTES, 16L);
-            for (int i = 0; i < 5; i++) {
-                GL20.glEnableVertexAttribArray(i);
-            }
+            setupVertexAttributes();
             ok = true;
         } finally {
             GlStateManager._glBindVertexArray(savedVao);
@@ -460,14 +505,27 @@ public final class LocalTerrainRenderer {
             if (!ok) {
                 if (page.vao != 0) {
                     GlStateManager._glDeleteVertexArrays(page.vao);
+                    page.vao = 0;
                 }
                 if (page.vbo != 0) {
                     GlStateManager._glDeleteBuffers(page.vbo);
+                    page.vbo = 0;
                 }
             }
         }
         region.pages.add(page);
         return page;
+    }
+
+    private static void setupVertexAttributes() {
+        GL30.glVertexAttribIPointer(0, 1, GL11.GL_UNSIGNED_INT, VERTEX_BYTES, 0L);
+        GL30.glVertexAttribIPointer(1, 1, GL11.GL_UNSIGNED_INT, VERTEX_BYTES, 4L);
+        GL30.glVertexAttribIPointer(2, 4, GL11.GL_UNSIGNED_BYTE, VERTEX_BYTES, 8L);
+        GL30.glVertexAttribIPointer(3, 2, GL11.GL_UNSIGNED_SHORT, VERTEX_BYTES, 12L);
+        GL30.glVertexAttribIPointer(4, 1, GL11.GL_UNSIGNED_INT, VERTEX_BYTES, 16L);
+        for (int i = 0; i < 5; i++) {
+            GL20.glEnableVertexAttribArray(i);
+        }
     }
 
     private static ShortBuffer buildQuadIndices() {
@@ -510,16 +568,17 @@ public final class LocalTerrainRenderer {
 
     private static void removeEntry(VertexBuffer buffer, ChunkEntry entry) {
         ENTRIES.remove(buffer);
+        entry.removed = true;
         Page page = entry.page;
         page.release(entry.startVertex, entry.quads * 4);
         cleanupEmptyPage(page);
     }
 
     private static void cleanupEmptyPage(Page page) {
-        if (page.usedVertices != 0) {
+        if (page.allocator.used() != 0) {
             return;
         }
-        if (!page.frameEntries.isEmpty()) {
+        if (page.frameToken == layerToken && page.frameHead != null) {
             return;
         }
         Region region = page.region;
@@ -528,9 +587,11 @@ public final class LocalTerrainRenderer {
         }
         if (page.vao != 0) {
             GlStateManager._glDeleteVertexArrays(page.vao);
+            page.vao = 0;
         }
         if (page.vbo != 0) {
             GlStateManager._glDeleteBuffers(page.vbo);
+            page.vbo = 0;
         }
         cleanupEmptyRegion(region);
     }
@@ -617,6 +678,19 @@ public final class LocalTerrainRenderer {
         GL20.glUniformMatrix4fv(location, false, matrixScratch);
     }
 
+    private static void ensureDrawScratch() {
+        if (countsScratch != null) {
+            return;
+        }
+        countsScratch = BufferUtils.createIntBuffer(MAX_PAGE_DRAWS);
+        basesScratch = BufferUtils.createIntBuffer(MAX_PAGE_DRAWS);
+        pointersScratch = BufferUtils.createPointerBuffer(MAX_PAGE_DRAWS);
+        for (int i = 0; i < MAX_PAGE_DRAWS; i++) {
+            pointersScratch.put(0L);
+        }
+        pointersScratch.flip();
+    }
+
     private static void logFailure(String what, Throwable t) {
         long now = System.nanoTime() / 1_000_000L;
         if (now - lastErrorLogMs >= 10_000L) {
@@ -626,9 +700,6 @@ public final class LocalTerrainRenderer {
     }
 
     private record RegionKey(int layerId, int rx, int ry, int rz) {
-    }
-
-    private record Allocation(Page page, int startVertex) {
     }
 
     private static final class Region {
@@ -654,14 +725,15 @@ public final class LocalTerrainRenderer {
         final int sectionX;
         final int sectionY;
         final int sectionZ;
-        final RegionKey regionKey;
         final Page page;
         final int startVertex;
         final int quads;
+        ChunkEntry nextInPage;
+        int queuedToken;
+        boolean removed;
 
         ChunkEntry(VertexBuffer buffer, int revision, int layerId, int sectionIndex,
-                   int sectionX, int sectionY, int sectionZ, RegionKey regionKey,
-                   Page page, int startVertex, int quads) {
+                   int sectionX, int sectionY, int sectionZ, Page page, int startVertex, int quads) {
             this.buffer = buffer;
             this.revision = revision;
             this.layerId = layerId;
@@ -669,7 +741,6 @@ public final class LocalTerrainRenderer {
             this.sectionX = sectionX;
             this.sectionY = sectionY;
             this.sectionZ = sectionZ;
-            this.regionKey = regionKey;
             this.page = page;
             this.startVertex = startVertex;
             this.quads = quads;
@@ -678,69 +749,24 @@ public final class LocalTerrainRenderer {
 
     private static final class Page {
         final Region region;
-        /** Sorted free ranges as {start, length}. */
-        final ArrayList<int[]> freeRanges = new ArrayList<>();
-        final ArrayList<ChunkEntry> frameEntries = new ArrayList<>();
+        final ArenaAllocator allocator;
         int vao;
         int vbo;
-        int usedVertices;
+        int frameToken;
+        ChunkEntry frameHead;
+        ChunkEntry frameTail;
 
         Page(Region region, int capacity) {
             this.region = region;
-            this.freeRanges.add(new int[]{0, capacity});
+            this.allocator = new ArenaAllocator(capacity);
         }
 
         int allocate(int count) {
-            for (int i = 0; i < freeRanges.size(); i++) {
-                int[] range = freeRanges.get(i);
-                if (range[1] < count) {
-                    continue;
-                }
-                int start = range[0];
-                if (range[1] == count) {
-                    freeRanges.remove(i);
-                } else {
-                    range[0] += count;
-                    range[1] -= count;
-                }
-                usedVertices += count;
-                return start;
-            }
-            return -1;
+            return allocator.allocate(count);
         }
 
         void release(int start, int count) {
-            if (count <= 0) {
-                return;
-            }
-            usedVertices -= count;
-            int index = 0;
-            while (index < freeRanges.size() && freeRanges.get(index)[0] < start) {
-                index++;
-            }
-            if (index > 0) {
-                int[] previous = freeRanges.get(index - 1);
-                if (previous[0] + previous[1] == start) {
-                    previous[1] += count;
-                    if (index < freeRanges.size()) {
-                        int[] next = freeRanges.get(index);
-                        if (start + count == next[0]) {
-                            previous[1] += next[1];
-                            freeRanges.remove(index);
-                        }
-                    }
-                    return;
-                }
-            }
-            if (index < freeRanges.size()) {
-                int[] next = freeRanges.get(index);
-                if (start + count == next[0]) {
-                    next[0] = start;
-                    next[1] += count;
-                    return;
-                }
-            }
-            freeRanges.add(index, new int[]{start, count});
+            allocator.release(start, count);
         }
     }
 
