@@ -3,8 +3,10 @@ package dev.lanrender.mixin;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.VertexBuffer;
 import dev.lanrender.LanRenderMod;
+import dev.lanrender.client.LocalTerrainRenderer;
 import dev.lanrender.client.MeshSnapshot;
 import dev.lanrender.client.RemoteRenderer;
+import dev.lanrender.net.RemoteEngine;
 import dev.lanrender.client.RemoteVertexBuffer;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
@@ -38,6 +40,11 @@ public abstract class VertexBufferMixin implements RemoteVertexBuffer {
         if (RemoteRenderer.isBypassed() || RemoteRenderer.currentRenderType() != null) {
             return;
         }
+        if (!RemoteEngine.get().isEnabled() && !RemoteEngine.get().localTerrainEnabled()) {
+            return;
+        }
+        // Drop the old local terrain slot before the mesh revision changes.
+        LocalTerrainRenderer.requestInvalidate((VertexBuffer) (Object) this);
         try {
             MeshSnapshot snapshot = meshData == null ? null : MeshSnapshot.from(meshData);
             if (snapshot != null && (snapshot.vertexCount <= 0 || snapshot.vertexStride <= 0
@@ -65,6 +72,7 @@ public abstract class VertexBufferMixin implements RemoteVertexBuffer {
 
     @Inject(method = "close", at = @At("HEAD"))
     private void lanrender$clear(CallbackInfo ci) {
+        LocalTerrainRenderer.requestInvalidate((VertexBuffer) (Object) this);
         this.lanrender$setSnapshot(null);
         this.lanrender$clearUploaded();
     }

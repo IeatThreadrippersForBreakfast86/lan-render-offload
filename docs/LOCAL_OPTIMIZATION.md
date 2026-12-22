@@ -1,0 +1,124 @@
+# Local terrain rendering optimisation
+
+This document records the research and design behind the local fast path added
+to the mod for standalone play on the Lubuntu A8 laptop (`enabled=false`).
+Both connected web scraper integrations were used for the research: **Exa**
+(search, answer and page contents) and **Firecrawl** (search and page scrape).
+
+## 1. Research findings
+
+| Source | Finding | Effect on this design |
+| --- | --- | --- |
+| [Sodium rendering engine (DeepWiki)](https://deepwiki.com/CaffeineMC/sodium/3-rendering-engine), [chunk rendering pipeline](https://deepwiki.com/CaffeineMC/sodium/3.1-chunk-rendering-pipeline), [GPU memory management](https://deepwiki.com/CaffeineMC/sodium/3.4-gpu-memory-management) | Sodium cuts terrain CPU and driver cost with compact chunk vertices, region-based shared GPU buffers, multi-draw submission and asynchronous chunk meshing. | Main model for the local fast path: compact vertices, regions, shared index buffer and multi-draw. Async meshing was left out because it touches the vanilla chunk build pipeline and is much higher risk. |
+| [Sodium compact chunk vertex format](https://github.com/CaffeineMC/sodium) | Sodium packs a terrain vertex into 20 bytes against vanilla's 32-byte `DefaultVertexFormat.BLOCK` (about 37.5% less data). | New 20-byte vertex layout with quantised position, RGBA8 colour, 16-bit UVs, 8-bit block/sky light and an 8-bit section index. |
+| [Sodium PR #2421](https://github.com/CaffeineMC/sodium-fabric/pull/2421) | Combining adjacent chunk draws into fewer draw commands gave large but highly variable FPS gains (GPU and driver dependent). | Draw chunks through one `glMultiDrawElementsBaseVertex` per region page. No FPS number is claimed for the A8. |
+| [Sodium issue #3149](https://github.com/CaffeineMC/sodium/issues/3149) | Greedy meshing needs per-vertex attributes removed or moved into textures; it is not practical while keeping the vanilla shader attribute path. | Greedy meshing is not used. The mod keeps vanilla face geometry and only changes storage and submission. |
+| [ImmediatelyFast](https://github.com/raphimc/immediatelyfast) | Batching immediate-mode draws and efficient buffer uploads reduce overhead; `glBufferSubData` versus `glBufferData` is driver-dependent. | Immediate draws stay vanilla in local mode. Compact chunk pages upload once per new/changed mesh with `glBufferSubData`; the stock upload path is unchanged so no blind buffer-usage switch is made. |
+| [Mojira MC-295893](https://mojira.dev/MC-295893) | `glBufferSubData` can flush the pipeline on some drivers. | Uploads happen only when a chunk mesh is built or rebuilt, never per frame, and the stock path remains available if a driver misbehaves. |
+| [Mecurizer](https://github.com/ModderZellior/Mecurizer) | Low-end tuning (chunk builder/upload settings and merging identical faces) cut triangles by 23-31% and gave about +18% FPS on Intel UHD 630; it helps weak GPUs most. | Supports targeting the low-end laptop and confirms geometry reduction matters there. Triangle merging was not adopted because it changes the vanilla vertex/UV layout (see Sodium #3149). |
+
+## 2. Local fast path
+
+Enabled when LAN offload is off (no receiver host or `enabled=false`) and both
+`localOptimizations` and `localTerrainBatching` are true. It replaces the stock
+per-section `VertexBuffer.bind()` + shader uniform update + draw only for the
+vanilla terrain layers `solid`, `cutout` and `cutout_mipped`. Translucent and
+all other layers stay on the stock path.
+
+### Compact vertices (20 bytes)
+
+Five little-endian 32-bit words per vertex:
+
+| Word | Contents |
+| --- | --- |
+| 0 | position high bits: `x>>10`, `y>>10`, `z>>10` (10 bits each) |
+| 1 | position low bits: `x&1023`, `y&1023`, `z&1023` (10 bits each) |
+| 2 | RGBA vertex colour (4 x uint8) |
+| 3 | UV0 (u uint16, v uint16) |
+| 4 | block light uint8, sky light uint8, section index uint8, 8 reserved bits |
+
+Position is quantised over [-8, 24] blocks with 20 bits per axis, which covers
+a 16x16x16 chunk section plus small model overhangs. The local GLSL 150 vertex
+shader decodes the words, adds the section offset and one `RegionOrigin`
+uniform, then reproduces the vanilla terrain vertex shader: `ModelViewMat`,
+`ProjMat`, `FogShape` fog distance, lightmap sampling from `Sampler2`, colour
+modulation and UV0. The fragment shader matches vanilla `linear_fog` and the
+three alpha cutoffs: none for solid, `0.1` for cutout, `0.5` for cutout_mipped.
+
+### Regions, arenas and multi-draw
+
+- Sections are grouped into 8 x 4 x 8 section regions (128 x 64 x 128 blocks).
+  One region origin uniform replaces the per-chunk `ChunkOffset` update.
+- Each region/layer owns shared GPU pages. Normal pages hold 8192 vertices
+  (160 KiB) so sparse regions do not reserve large empty buffers; chunks larger
+  than 8192 vertices get a right-sized page up to the 65,536-vertex quad limit.
+- Pages are allocated lazily with a free-range list and coalescing. A page and
+  its VBO/VAO are deleted when its last chunk is released, and all pages are
+  released on world join/leave.
+- One shared quad index buffer (same triangle order and winding as vanilla's
+  `sharedSequentialQuad`) is attached to every page VAO. Each page draws all
+  its queued chunks with one `GL32.glMultiDrawElementsBaseVertex` call using
+  vertex counts and base-vertex offsets.
+
+### Fallback and safety
+
+- Vanilla still receives the normal `VertexBuffer.upload`; the compact copy is
+  additive. If a chunk is not a QUADS mesh without explicit indices, has an
+  unexpected vertex layout, is too large, or page allocation fails, that chunk
+  is drawn immediately with the stock path.
+- If shader compile/link or the compact draw fails, all queued chunks for the
+  layer are replayed with the stock shader and VBO. A shader failure disables
+  retries for the session and logs once per 10 seconds.
+- The current GL program, VAO and active texture unit are saved and restored
+  around the compact draw, so vanilla shader state stays consistent.
+
+### Hot-path overhead removed in local mode
+
+- `RemoteEngine` keeps volatile copies of the config values read on the render
+  thread (`isEnabled`, `failOpen`, `responseCompression`,
+  `immediateMinVertices`, local terrain flag). These checks no longer take the
+  engine lock on every chunk bind and immediate draw.
+- `RenderSystem._setShaderTexture` texture tracking and immediate-draw offload
+  checks are skipped when offload is disabled.
+- Static chunk snapshots are not captured at all when offload is off and local
+  terrain optimisations are off. When local terrain is on, snapshots are
+  captured once per upload/build and converted once per mesh revision.
+
+## 3. Configuration
+
+`config/lanrender.json`:
+
+```json
+{
+  "enabled": false,
+  "localOptimizations": true,
+  "localTerrainBatching": true
+}
+```
+
+- `localOptimizations`: master switch for the local fast path.
+- `localTerrainBatching`: enables the compact region/multi-draw terrain path.
+- Set either to `false` to return to pure stock local rendering.
+- Restart the game after changing the config. A new version of
+  `lanrender-0.2.0.jar` can replace the old jar in the Prism instance
+  `minecraft/mods` folder.
+
+## 4. Verification
+
+Checked in the build environment:
+
+- `gradle test build` succeeds with Java 21 and all 14 JUnit tests pass. The
+  6 new `TerrainVertexCodecTest` tests cover 32-to-20-byte packing,
+  position/UV/light round-trip and clamping, out-of-range geometry rejection,
+  unsupported mesh rejection, negative section region wrapping and
+  section-index bit layout. Existing protocol and receiver tests also pass.
+- The shader logic was checked against the vanilla 1.21.1 shader sources
+  (`rendertype_solid.vsh`, `rendertype_solid.fsh`, `rendertype_cutout.fsh`,
+  `rendertype_cutout_mipped.fsh`, `fog.glsl`, `light.glsl`) and the shared quad
+  index generator in `RenderSystem`.
+
+Not checked:
+
+- The mod was not run inside a Minecraft client here. GLSL compilation on the
+  A8 driver, mixin application, rendered visuals, alpha cutout, fog and real
+  frame rate remain unverified on hardware.

@@ -2,6 +2,7 @@ package dev.lanrender.mixin;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import dev.lanrender.client.RemoteRenderer;
+import dev.lanrender.net.RemoteEngine;
 import net.minecraft.resources.ResourceLocation;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -17,14 +18,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class RenderSystemMixin {
     @Inject(method = "_setShaderTexture(ILnet/minecraft/resources/ResourceLocation;)V", at = @At("HEAD"))
     private static void lanrender$trackTextureLocation(int unit, ResourceLocation location, CallbackInfo ci) {
-        if (unit == 0) {
+        if (unit == 0 && RemoteEngine.get().isEnabled()) {
             RemoteRenderer.trackTexture(location);
         }
     }
 
     @Inject(method = "_setShaderTexture(II)V", at = @At("HEAD"))
     private static void lanrender$clearTextureLocation(int unit, int textureId, CallbackInfo ci) {
-        if (unit == 0) {
+        if (unit == 0 && RemoteEngine.get().isEnabled()) {
             RemoteRenderer.clearTrackedTexture();
         }
     }

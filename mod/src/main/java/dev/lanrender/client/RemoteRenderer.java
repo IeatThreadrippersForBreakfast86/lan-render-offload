@@ -124,7 +124,7 @@ public final class RemoteRenderer {
         if (!batch.active || batch.renderType == null || isTranslucentChunkLayer(batch.renderType)) {
             return false;
         }
-        if (isBypassed() || !RemoteEngine.get().isEnabled() || !RenderSystem.isOnRenderThread()) {
+        if (isBypassed() || !RenderSystem.isOnRenderThread()) {
             return false;
         }
         try {
@@ -138,23 +138,34 @@ public final class RemoteRenderer {
             if ("LINES".equals(snapshot.primitiveMode) || "LINE_STRIP".equals(snapshot.primitiveMode)) {
                 return false;
             }
-            if (!RemoteEngine.get().isConnected() && !RemoteEngine.get().ensureConnected()) {
-                if (!RemoteEngine.get().failOpen()) {
-                    HANDLED_DRAW.set(buffer);
-                    return true;
-                }
-                return false;
-            }
             float ox = 0.0F;
             float oy = 0.0F;
             float oz = 0.0F;
-            if (shader != null && shader.CHUNK_OFFSET != null) {
+            boolean hasChunkOffset = shader != null && shader.CHUNK_OFFSET != null;
+            if (hasChunkOffset) {
                 FloatBuffer values = shader.CHUNK_OFFSET.getFloatBuffer();
                 if (values != null && values.capacity() >= 3) {
                     ox = values.get(0);
                     oy = values.get(1);
                     oz = values.get(2);
                 }
+            }
+            if (!RemoteEngine.get().isEnabled()) {
+                // Local fast path: compact region renderer when offload is off.
+                if (!hasChunkOffset || !RemoteEngine.get().localTerrainEnabled()
+                        || !LocalTerrainRenderer.supports(batch.renderType)
+                        || !LocalTerrainRenderer.enqueue(buffer, snapshot, ox, oy, oz)) {
+                    return false;
+                }
+                HANDLED_DRAW.set(buffer);
+                return true;
+            }
+            if (!RemoteEngine.get().isConnected() && !RemoteEngine.get().ensureConnected()) {
+                if (!RemoteEngine.get().failOpen()) {
+                    HANDLED_DRAW.set(buffer);
+                    return true;
+                }
+                return false;
             }
             PendingChunk chunk = batch.obtain();
             chunk.buffer = buffer;
@@ -167,6 +178,9 @@ public final class RemoteRenderer {
             return true;
         } catch (Throwable t) {
             logFailure("static buffer enqueue", t);
+            if (!RemoteEngine.get().isEnabled()) {
+                return false;
+            }
             if (!RemoteEngine.get().failOpen()) {
                 HANDLED_DRAW.set(buffer);
                 return true;
@@ -192,7 +206,20 @@ public final class RemoteRenderer {
     public static void flushChunkBatch(Matrix4f modelView, Matrix4f projection) {
         HANDLED_DRAW.remove();
         ChunkBatch batch = CHUNK_BATCH.get();
-        if (!batch.active || batch.size == 0) {
+        if (!batch.active) {
+            return;
+        }
+        if (!RemoteEngine.get().isEnabled()) {
+            if (LocalTerrainRenderer.isCurrentLayerActive()) {
+                try {
+                    LocalTerrainRenderer.flush(modelView, projection);
+                } finally {
+                    batch.clear();
+                }
+            }
+            return;
+        }
+        if (batch.size == 0) {
             return;
         }
         RenderType renderType = batch.renderType;

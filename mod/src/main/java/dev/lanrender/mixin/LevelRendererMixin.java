@@ -2,6 +2,7 @@ package dev.lanrender.mixin;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.VertexBuffer;
+import dev.lanrender.client.LocalTerrainRenderer;
 import dev.lanrender.client.RemoteRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.RenderType;
@@ -24,6 +25,7 @@ public abstract class LevelRendererMixin {
                                               Matrix4f modelView, Matrix4f projection, CallbackInfo ci) {
         RemoteRenderer.pushRenderType(renderType);
         RemoteRenderer.beginChunkBatch(renderType);
+        LocalTerrainRenderer.beginLayer(renderType, x, y, z);
     }
 
     /**
@@ -50,6 +52,7 @@ public abstract class LevelRendererMixin {
     @Inject(method = "renderSectionLayer", at = @At("RETURN"))
     private void lanrender$afterSectionLayer(RenderType renderType, double x, double y, double z,
                                              Matrix4f modelView, Matrix4f projection, CallbackInfo ci) {
+        LocalTerrainRenderer.endLayer();
         RemoteRenderer.endChunkBatch();
         RemoteRenderer.popRenderType();
     }

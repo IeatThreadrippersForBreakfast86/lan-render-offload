@@ -29,6 +29,10 @@ public final class LanRenderConfig {
     public boolean responseCompression = true;
     /** Immediate-mode draws below this vertex count stay on the local GPU. */
     public int immediateMinVertices = 4096;
+    /** Master switch for local rendering optimisations (used when enabled=false). */
+    public boolean localOptimizations = true;
+    /** Compact region-batched terrain renderer for solid, cutout and cutout_mipped layers. */
+    public boolean localTerrainBatching = true;
 
     public static LanRenderConfig load(Path configDir) {
         Path file = configDir.resolve("lanrender.json");
@@ -75,6 +79,10 @@ public final class LanRenderConfig {
         requestTimeoutMs = Math.max(100, requestTimeoutMs);
         autoReconnectMs = Math.max(100, autoReconnectMs);
         immediateMinVertices = Math.max(0, Math.min(1_000_000, immediateMinVertices));
+    }
+
+    public boolean localTerrain() {
+        return localOptimizations && localTerrainBatching;
     }
 
     private void applyOverrides() {

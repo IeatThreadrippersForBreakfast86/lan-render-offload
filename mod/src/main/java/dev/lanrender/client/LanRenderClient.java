@@ -20,10 +20,16 @@ public final class LanRenderClient {
     public LanRenderClient(IEventBus modBus, ModContainer container) {
         LanRenderConfig config = LanRenderConfig.load(FMLPaths.CONFIGDIR.get());
         RemoteEngine.get().configure(config);
-        NeoForge.EVENT_BUS.addListener(ClientPlayerNetworkEvent.LoggingIn.class, event -> RemoteEngine.get().reconnectNow());
-        NeoForge.EVENT_BUS.addListener(ClientPlayerNetworkEvent.LoggingOut.class, event -> RemoteEngine.get().disconnect());
-        LanRenderMod.LOGGER.info("LAN Render Offload ready: receiver={}:{} enabled={} failOpen={} compression={} responseCompression={} immediateMinVertices={}",
+        NeoForge.EVENT_BUS.addListener(ClientPlayerNetworkEvent.LoggingIn.class, event -> {
+            RemoteEngine.get().reconnectNow();
+            LocalTerrainRenderer.requestReset();
+        });
+        NeoForge.EVENT_BUS.addListener(ClientPlayerNetworkEvent.LoggingOut.class, event -> {
+            RemoteEngine.get().disconnect();
+            LocalTerrainRenderer.requestReset();
+        });
+        LanRenderMod.LOGGER.info("LAN Render Offload ready: receiver={}:{} enabled={} failOpen={} compression={} responseCompression={} immediateMinVertices={} localOptimizations={} localTerrainBatching={}",
                 config.receiverHost, config.receiverPort, config.enabled, config.failOpen, config.compression,
-                config.responseCompression, config.immediateMinVertices);
+                config.responseCompression, config.immediateMinVertices, config.localOptimizations, config.localTerrainBatching);
     }
 }

@@ -32,6 +32,12 @@ public final class RemoteEngine {
     private final AtomicLong verticesOut = new AtomicLong();
     private volatile boolean everConnected;
     private volatile String lastError = "";
+    // Lock-free copies for render-thread hot paths (immediate draws, chunk binds).
+    private volatile boolean offloadEnabled;
+    private volatile boolean failOpenCache = true;
+    private volatile boolean responseCompressionCache = true;
+    private volatile int immediateMinVerticesCache = 4096;
+    private volatile boolean localTerrainEnabledCache;
 
     private RemoteEngine() {
     }
@@ -46,6 +52,13 @@ public final class RemoteEngine {
             this.config = newConfig;
             this.nextConnectAttempt = 0L;
             this.lastErrorLog = 0L;
+            this.offloadEnabled = newConfig.enabled && newConfig.receiverHost != null
+                    && !newConfig.receiverHost.isBlank();
+            this.failOpenCache = newConfig.failOpen;
+            this.responseCompressionCache = newConfig.responseCompression;
+            this.immediateMinVerticesCache = Math.max(0, newConfig.immediateMinVertices);
+            this.localTerrainEnabledCache = !this.offloadEnabled
+                    && newConfig.localOptimizations && newConfig.localTerrainBatching;
         }
     }
 
@@ -56,20 +69,24 @@ public final class RemoteEngine {
     }
 
     public boolean isEnabled() {
-        LanRenderConfig c = config();
-        return c.enabled && c.receiverHost != null && !c.receiverHost.isBlank();
+        return offloadEnabled;
     }
 
     public boolean failOpen() {
-        return config().failOpen;
+        return failOpenCache;
     }
 
     public int immediateMinVertices() {
-        return config().immediateMinVertices;
+        return immediateMinVerticesCache;
     }
 
     public boolean responseCompression() {
-        return config().responseCompression;
+        return responseCompressionCache;
+    }
+
+    /** Local compact terrain path: offload is off and both local toggles are on. */
+    public boolean localTerrainEnabled() {
+        return localTerrainEnabledCache;
     }
 
     /** Incremented on every successful connect; receiver mesh cache is per connection. */
