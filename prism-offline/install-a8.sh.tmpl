@@ -1,0 +1,249 @@
+#!/usr/bin/env bash
+# Install the offline "LAN Render 1.21.1" Prism instance on the A8 PC.
+# The prism-offline server on the Windows laptop serves this script and the package.
+# Needs only bash, curl (or wget) and tar. No internet access on the A8 PC is needed.
+set -euo pipefail
+
+DEFAULT_SERVER='__SERVER_URL__'
+DEFAULT_RECEIVER_HOST='__HOST__'
+DEFAULT_TOKEN='__TOKEN__'
+
+SERVER_URL="${LANRENDER_PRISM_SERVER:-$DEFAULT_SERVER}"
+RECEIVER_HOST="$DEFAULT_RECEIVER_HOST"
+TOKEN="${LANRENDER_TOKEN:-$DEFAULT_TOKEN}"
+PRISM_DIR="${PRISM_DIR:-}"
+REPLACE_INSTANCE=0
+KEEP_CACHE=0
+
+usage() {
+  cat <<EOF
+Install the offline LAN Render 1.21.1 instance for Prism Launcher.
+
+Usage: bash install-a8.sh [options]
+
+  --server URL        Package server URL (default: $DEFAULT_SERVER)
+  --host HOST         Receiver PC IPv4 address or name (default: $DEFAULT_RECEIVER_HOST)
+  --token TOKEN       Receiver token (default: $TOKEN or LANRENDER_TOKEN)
+  --prism-dir DIR     Prism data folder (default: auto-detect)
+  --replace-instance  Delete an existing LanRender-1.21.1 instance and reinstall it
+  --keep-cache        Keep the downloaded package in ~/.cache/lanrender-prism
+  -h, --help          Show this help
+
+Close Prism Launcher before you run this script.
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --server)
+      [ "$#" -ge 2 ] || { echo "--server needs a value" >&2; exit 2; }
+      SERVER_URL="$2"; shift 2 ;;
+    --host)
+      [ "$#" -ge 2 ] || { echo "--host needs a value" >&2; exit 2; }
+      RECEIVER_HOST="$2"; shift 2 ;;
+    --token)
+      [ "$#" -ge 2 ] || { echo "--token needs a value" >&2; exit 2; }
+      TOKEN="$2"; shift 2 ;;
+    --prism-dir)
+      [ "$#" -ge 2 ] || { echo "--prism-dir needs a value" >&2; exit 2; }
+      PRISM_DIR="$2"; shift 2 ;;
+    --replace-instance)
+      REPLACE_INSTANCE=1; shift ;;
+    --keep-cache)
+      KEEP_CACHE=1; shift ;;
+    -h|--help)
+      usage; exit 0 ;;
+    *)
+      echo "Unknown option: $1" >&2
+      usage >&2
+      exit 2 ;;
+  esac
+done
+SERVER_URL="${SERVER_URL%/}"
+
+if ! [[ "$TOKEN" =~ ^[A-Za-z0-9._-]{1,128}$ ]]; then
+  echo "Token must contain only letters, digits, '.', '_' or '-' (1 to 128 characters)." >&2
+  exit 2
+fi
+if ! [[ "$RECEIVER_HOST" =~ ^[A-Za-z0-9.:_-]{1,253}$ ]]; then
+  echo "Receiver host is not valid: $RECEIVER_HOST" >&2
+  exit 2
+fi
+if ! [[ "$SERVER_URL" =~ ^https?://[A-Za-z0-9._:-]+$ ]]; then
+  echo "Server URL is not valid: $SERVER_URL" >&2
+  exit 2
+fi
+
+command -v tar >/dev/null 2>&1 || { echo "tar is required." >&2; exit 1; }
+if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+  echo "curl or wget is required." >&2
+  exit 1
+fi
+
+download() {
+  local url="$1" out="$2"
+  if command -v curl >/dev/null 2>&1; then
+    if [ -s "$out" ]; then
+      if ! curl -fL --retry 3 --retry-delay 2 -C - -o "$out" "$url"; then
+        rm -f "$out"
+        curl -fL --retry 3 --retry-delay 2 -o "$out" "$url"
+      fi
+    else
+      curl -fL --retry 3 --retry-delay 2 -o "$out" "$url"
+    fi
+  else
+    if ! wget -c -O "$out" "$url"; then
+      rm -f "$out"
+      wget -O "$out" "$url"
+    fi
+  fi
+}
+
+find_prism_dir() {
+  local d
+  local candidates=()
+  if [ -n "${XDG_DATA_HOME:-}" ]; then
+    candidates+=("$XDG_DATA_HOME/PrismLauncher")
+  fi
+  candidates+=("$HOME/.local/share/PrismLauncher")
+  candidates+=("$HOME/.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher")
+  for d in "${candidates[@]}"; do
+    if [ -d "$d" ] && { [ -f "$d/accounts.json" ] || [ -f "$d/prismlauncher.cfg" ] || [ -d "$d/instances" ]; }; then
+      printf '%s\n' "$d"
+      return 0
+    fi
+  done
+  return 1
+}
+
+if [ -n "$PRISM_DIR" ]; then
+  mkdir -p "$PRISM_DIR" || { echo "Cannot create Prism folder: $PRISM_DIR" >&2; exit 1; }
+else
+  if ! PRISM_DIR="$(find_prism_dir)"; then
+    echo "Could not find the Prism Launcher data folder." >&2
+    echo "Start Prism once and sign in, then run this script again." >&2
+    echo "Or pass --prism-dir /path/to/PrismLauncher." >&2
+    exit 1
+  fi
+fi
+PRISM_DIR="$(cd "$PRISM_DIR" && pwd)"
+echo "Prism data folder: $PRISM_DIR"
+
+INST="$PRISM_DIR/instances/LanRender-1.21.1"
+if [ -d "$INST" ] && [ "$REPLACE_INSTANCE" -ne 1 ]; then
+  echo "Instance already exists: $INST" >&2
+  echo "Run again with --replace-instance to delete and reinstall this instance." >&2
+  echo "That deletes the instance's worlds and settings." >&2
+  exit 1
+fi
+
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/lanrender-prism"
+mkdir -p "$CACHE_DIR"
+TARBALL="$CACHE_DIR/prism-pack.tar"
+UNPACK="$CACHE_DIR/unpack"
+
+echo "Downloading the Prism package from $SERVER_URL ..."
+echo "The package is about 1.1 GB. Keep the laptop server running until this ends."
+download "$SERVER_URL/prism-pack.tar" "$TARBALL"
+if [ ! -s "$TARBALL" ]; then
+  echo "Download failed: $TARBALL is empty." >&2
+  exit 1
+fi
+
+rm -rf "$UNPACK"
+mkdir -p "$UNPACK"
+echo "Extracting the package ..."
+tar -xf "$TARBALL" -C "$UNPACK"
+for d in libraries assets instance jre; do
+  if [ ! -d "$UNPACK/$d" ]; then
+    echo "Package is missing the $d folder." >&2
+    exit 1
+  fi
+done
+
+echo "Installing game libraries and assets into Prism ..."
+mkdir -p "$PRISM_DIR/libraries" "$PRISM_DIR/assets"
+cp -a "$UNPACK/libraries/." "$PRISM_DIR/libraries/"
+cp -a "$UNPACK/assets/." "$PRISM_DIR/assets/"
+
+shopt -s nullglob
+jre_files=("$UNPACK"/jre/*.tar.gz)
+shopt -u nullglob
+if [ "${#jre_files[@]}" -ne 1 ]; then
+  echo "Package must contain one Java runtime archive in jre/." >&2
+  exit 1
+fi
+JRE_TGZ="${jre_files[0]}"
+JRE_DIR="$PRISM_DIR/lanrender-jre21"
+rm -rf "$JRE_DIR"
+mkdir -p "$JRE_DIR"
+echo "Installing Java 21 runtime ..."
+tar -xzf "$JRE_TGZ" -C "$JRE_DIR" --strip-components=1
+JAVA="$JRE_DIR/bin/java"
+if [ ! -x "$JAVA" ]; then
+  echo "Java runtime install failed: $JAVA is missing." >&2
+  exit 1
+fi
+java_out="$("$JAVA" -version 2>&1)"
+echo "${java_out%%$'\n'*}"
+
+INST="$PRISM_DIR/instances/LanRender-1.21.1"
+if [ -d "$INST" ]; then
+  echo "Removing existing instance $INST ..."
+  rm -rf "$INST"
+fi
+mkdir -p "$INST" "$PRISM_DIR/instances"
+cp -a "$UNPACK/instance/." "$INST/"
+mkdir -p "$INST/minecraft/config"
+cat > "$INST/minecraft/config/lanrender.json" <<EOF
+{
+  "enabled": true,
+  "receiverHost": "$RECEIVER_HOST",
+  "receiverPort": 25570,
+  "token": "$TOKEN",
+  "failOpen": true,
+  "connectTimeoutMs": 300,
+  "requestTimeoutMs": 3000,
+  "autoReconnectMs": 2000,
+  "compression": true,
+  "responseCompression": true,
+  "immediateMinVertices": 4096
+}
+EOF
+cat > "$INST/instance.cfg" <<EOF
+[General]
+ConfigVersion=1.2
+InstanceType=OneSix
+name=LAN Render 1.21.1
+iconKey=default
+AutomaticJava=false
+OverrideJavaLocation=true
+JavaPath=$JAVA
+OverrideJavaArgs=false
+OverrideMemory=false
+OverrideConsole=false
+OverrideWindow=false
+OverrideMiscellaneous=false
+OverrideNativeWorkarounds=false
+OverridePerformance=false
+UseAccountForInstance=false
+ManagedPack=false
+EOF
+
+rm -rf "$UNPACK"
+if [ "$KEEP_CACHE" -ne 1 ]; then
+  rm -f "$TARBALL"
+fi
+
+echo
+echo "Done. The offline instance is installed."
+echo
+echo "Next steps:"
+echo "  1. Start Prism Launcher. Close it first if it was open."
+echo "  2. On the laptop, start the render receiver with run-receiver.bat (token: $TOKEN)."
+echo "  3. Select \"LAN Render 1.21.1\" in Prism, then open Launch and click Launch Offline."
+echo "  4. Open a single-player world."
+echo
+echo "Game folder: $INST/minecraft"
+echo "Java:        $JAVA"
+echo "Receiver:    $RECEIVER_HOST port 25570, token $TOKEN"
