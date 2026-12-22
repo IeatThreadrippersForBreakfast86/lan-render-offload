@@ -1,0 +1,95 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestMavenPath(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"com.mojang:minecraft:1.21.1:client", "com/mojang/minecraft/1.21.1/minecraft-1.21.1-client.jar"},
+		{"net.neoforged:neoform:1.21.1-20240808.144430@zip", "net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip"},
+		{"net.neoforged:neoforge:21.1.268:installer", "net/neoforged/neoforge/21.1.268/neoforge-21.1.268-installer.jar"},
+		{"io.netty:netty-transport-native-epoll:4.1.97.Final:linux-x86_64", "io/netty/netty-transport-native-epoll/4.1.97.Final/netty-transport-native-epoll-4.1.97.Final-linux-x86_64.jar"},
+		{"org.lwjgl:lwjgl-glfw-natives-windows:3.3.3", "org/lwjgl/lwjgl-glfw-natives-windows/3.3.3/lwjgl-glfw-natives-windows-3.3.3.jar"},
+	}
+	for _, c := range cases {
+		got, err := mavenPath(c.in)
+		if err != nil {
+			t.Fatalf("mavenPath(%q): %v", c.in, err)
+		}
+		if got != c.want {
+			t.Errorf("mavenPath(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+	for _, bad := range []string{"", "a:b", "a:b:c:d:e", "a:b:c@"} {
+		if _, err := mavenPath(bad); err == nil {
+			t.Errorf("mavenPath(%q) should fail", bad)
+		}
+	}
+}
+
+func TestSafeJoin(t *testing.T) {
+	root := t.TempDir()
+	if _, err := safeJoin(root, "assets/objects/ab/cd"); err != nil {
+		t.Fatalf("safeJoin rejected a valid path: %v", err)
+	}
+	for _, bad := range []string{"", "../x", "a/../../x", "/etc/passwd"} {
+		if _, err := safeJoin(root, bad); err == nil {
+			t.Errorf("safeJoin(%q) should fail", bad)
+		}
+	}
+}
+
+func TestRenderInstallScript(t *testing.T) {
+	out := renderInstallScript("http://192.168.1.50:25571", "192.168.1.50", "change-me")
+	for _, placeholder := range []string{"__SERVER_URL__", "__HOST__", "__TOKEN__"} {
+		if strings.Contains(out, placeholder) {
+			t.Errorf("placeholder %s was not replaced", placeholder)
+		}
+	}
+	if !strings.Contains(out, "DEFAULT_SERVER='http://192.168.1.50:25571'") {
+		t.Error("server default missing from install script")
+	}
+	if !strings.Contains(out, "DEFAULT_RECEIVER_HOST='192.168.1.50'") {
+		t.Error("receiver host default missing from install script")
+	}
+	if !strings.Contains(out, "DEFAULT_TOKEN='change-me'") {
+		t.Error("token default missing from install script")
+	}
+}
+
+func TestTokenAndHostPatterns(t *testing.T) {
+	for _, ok := range []string{"change-me", "abc_DEF.123"} {
+		if !tokenPattern.MatchString(ok) {
+			t.Errorf("token %q should be accepted", ok)
+		}
+	}
+	for _, bad := range []string{"", "two words", "a'b", "a;b", strings.Repeat("a", 129)} {
+		if tokenPattern.MatchString(bad) {
+			t.Errorf("token %q should be rejected", bad)
+		}
+	}
+	if !hostPattern.MatchString("192.168.1.50") || hostPattern.MatchString("bad host") {
+		t.Error("host pattern check failed")
+	}
+}
+
+func TestExtractTarGzRejectsTraversal(t *testing.T) {
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "bad.tar.gz")
+	if err := writeTestTarGz(bad, "../escape.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := extractTarGz(bad, filepath.Join(dir, "out")); err == nil {
+		t.Fatal("extractTarGz accepted a path outside the destination")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "escape.txt")); err == nil {
+		t.Fatal("extracted file escaped the destination")
+	}
+}

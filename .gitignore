@@ -28,6 +28,13 @@ receiver/*.test
 *.out
 release/
 
+# Offline Prism package tool build output and local package
+prism-offline/dist/
+prism-offline/prism-offline
+prism-offline/*.exe
+prism-offline/prism-pack/
+*.tar.part
+
 # OS
 .DS_Store
 Thumbs.db
