@@ -122,11 +122,11 @@ echo.
 echo === Packing "%ZIP%" ===
 set "LANRENDER_KITDIR=%KIT_DIR%"
 set "LANRENDER_ZIP=%ZIP%"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory($env:LANRENDER_KITDIR, $env:LANRENDER_ZIP, [System.IO.Compression.CompressionLevel]::NoCompression, $true)"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem; $src=$env:LANRENDER_KITDIR; $dst=$env:LANRENDER_ZIP; if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Force }; $zip=[System.IO.Compression.ZipFile]::Open($dst,'Create'); try { Get-ChildItem -LiteralPath $src -Recurse -File | ForEach-Object { $rel='lanrender-offline/'+$_.FullName.Substring($src.Length+1).Replace([string][char]92,'/'); [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$_.FullName,$rel,[System.IO.Compression.CompressionLevel]::NoCompression) | Out-Null } } finally { $zip.Dispose() }"
 if errorlevel 1 (
   echo PowerShell zip failed. Trying Windows tar.exe...
   if exist "%ZIP%" del /q "%ZIP%"
-  tar.exe -a -c -f "%ZIP%" -C "%STAGE_ROOT%" lanrender-offline
+  "%SystemRoot%\System32\tar.exe" --options zip:compression=store -a -c -f "%ZIP%" -C "%STAGE_ROOT%" lanrender-offline
   if errorlevel 1 goto zipfail
 )
 if not exist "%ZIP%" goto zipfail
