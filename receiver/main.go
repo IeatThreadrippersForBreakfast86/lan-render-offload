@@ -34,10 +34,11 @@ func main() {
 	listen := flag.String("listen", ":25570", "TCP address to listen on")
 	token := flag.String("token", "", "shared secret; clients must send the same token")
 	quiet := flag.Bool("quiet", false, "disable periodic statistics")
+	cacheMB := flag.Int("cache-mb", defaultCacheMB, "max MB of cached chunk meshes per connection")
 	flag.Parse()
 
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
-	log.Printf("LAN Render Offload receiver %s (%s/%s)", "v1", runtime.GOOS, runtime.GOARCH)
+	log.Printf("LAN Render Offload receiver %s (%s/%s)", "v2", runtime.GOOS, runtime.GOARCH)
 
 	listener, err := net.Listen("tcp", *listen)
 	if err != nil {
@@ -66,7 +67,7 @@ func main() {
 			log.Printf("accept: %v", err)
 			continue
 		}
-		go handleConn(conn, *token, stats)
+		go handleConn(conn, *token, *cacheMB, stats)
 	}
 }
 
@@ -92,7 +93,7 @@ func statsLoop(stats *serverStats) {
 	}
 }
 
-func handleConn(conn net.Conn, requiredToken string, stats *serverStats) {
+func handleConn(conn net.Conn, requiredToken string, cacheMB int, stats *serverStats) {
 	defer conn.Close()
 	remote := conn.RemoteAddr().String()
 	reader := bufio.NewReaderSize(conn, 256*1024)
@@ -133,6 +134,7 @@ func handleConn(conn net.Conn, requiredToken string, stats *serverStats) {
 		return
 	}
 	_ = conn.SetReadDeadline(time.Time{})
+	cache := newMeshCache(int64(cacheMB) << 20)
 	stats.connections.Add(1)
 	log.Printf("%s: client %q connected (protocol %d)", remote, name, version)
 	defer log.Printf("%s: client %q disconnected", remote, name)
@@ -163,10 +165,52 @@ func handleConn(conn net.Conn, requiredToken string, stats *serverStats) {
 				log.Printf("%s: flush: %v", remote, err)
 				return
 			}
+		case tDrawBatchRequest:
+			handleBatch(frame.Payload, writer, stats, cache)
+			if err := writer.Flush(); err != nil {
+				log.Printf("%s: flush: %v", remote, err)
+				return
+			}
 		default:
 			log.Printf("%s: unknown message type %d", remote, frame.Type)
 			return
 		}
+	}
+}
+
+func handleBatch(payload []byte, writer *bufio.Writer, stats *serverStats, cache *meshCache) {
+	req, err := decodeBatchRequest(payload)
+	if err != nil {
+		log.Printf("bad batch request: %v", err)
+		_ = writeFrame(writer, tDrawBatchResponse, encodeBatchResponse(&DrawBatchResponse{
+			DrawID: 0, Error: true, Message: err.Error(), RecordBytes: outputVertexBytesTextured,
+		}), true)
+		stats.failed.Add(1)
+		return
+	}
+	start := time.Now()
+	stats.bytesIn.Add(int64(len(payload)))
+	res, err := ProcessBatch(req, cache)
+	if err != nil {
+		stats.failed.Add(1)
+		res = &DrawBatchResponse{
+			DrawID: req.DrawID, Error: true, Message: err.Error(),
+			RecordBytes: outputVertexBytesTextured, Entries: make([]BatchEntryResult, len(req.Entries)),
+		}
+	} else {
+		stats.draws.Add(1)
+		res.DrawID = req.DrawID
+		stats.vertsOut.Add(int64(len(res.VertexData) / int(res.RecordBytes)))
+		for i := range req.Entries {
+			if req.Entries[i].HasInlineMesh() {
+				stats.vertsIn.Add(int64(req.Entries[i].VertexCount))
+			}
+		}
+	}
+	stats.nanos.Add(time.Since(start).Nanoseconds())
+	compress := req.Flags&flagResponseUncompressed == 0
+	if err := writeFrame(writer, tDrawBatchResponse, encodeBatchResponse(res), compress); err != nil {
+		log.Printf("batch response write: %v", err)
 	}
 }
 
@@ -176,7 +220,7 @@ func handleDraw(payload []byte, writer *bufio.Writer, stats *serverStats) {
 		log.Printf("bad draw request: %v", err)
 		// We do not know the draw id, so use zero; the client treats an id
 		// mismatch as a connection failure.
-		_ = writeFrame(writer, tDrawResponse, encodeDrawResponse(&DrawResponse{DrawID: 0, Error: true, Message: err.Error()}), true)
+		_ = writeFrame(writer, tDrawResponse, encodeDrawResponse(&DrawResponse{DrawID: 0, Error: true, RecordBytes: outputVertexBytesTextured, Message: err.Error()}), true)
 		stats.failed.Add(1)
 		return
 	}
@@ -193,7 +237,8 @@ func handleDraw(payload []byte, writer *bufio.Writer, stats *serverStats) {
 		res.DrawID = req.DrawID
 	}
 	stats.nanos.Add(time.Since(start).Nanoseconds())
-	if err := writeFrame(writer, tDrawResponse, encodeDrawResponse(res), true); err != nil {
+	compress := req.Flags&flagResponseUncompressed == 0
+	if err := writeFrame(writer, tDrawResponse, encodeDrawResponse(res), compress); err != nil {
 		log.Printf("draw response write: %v", err)
 	}
 }
