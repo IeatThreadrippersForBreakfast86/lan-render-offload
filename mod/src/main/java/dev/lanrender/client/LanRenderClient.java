@@ -20,6 +20,7 @@ public final class LanRenderClient {
     public LanRenderClient(IEventBus modBus, ModContainer container) {
         LanRenderConfig config = LanRenderConfig.load(FMLPaths.CONFIGDIR.get());
         RemoteEngine.get().configure(config);
+        PerformanceEngine.configure(config);
         NeoForge.EVENT_BUS.addListener(ClientPlayerNetworkEvent.LoggingIn.class, event -> {
             RemoteEngine.get().reconnectNow();
             LocalTerrainRenderer.requestReset();
@@ -29,10 +30,12 @@ public final class LanRenderClient {
             LocalTerrainRenderer.requestReset();
         });
         boolean externalTerrainRenderer = RemoteEngine.get().externalTerrainRenderer();
-        LanRenderMod.LOGGER.info("LAN Render Offload ready: receiver={}:{} enabled={} failOpen={} compression={} responseCompression={} immediateMinVertices={} localOptimizations={} localTerrainBatching={} externalTerrainRenderer={}",
+        LanRenderMod.LOGGER.info("LAN Render Offload ready: receiver={}:{} enabled={} failOpen={} compression={} responseCompression={} immediateMinVertices={} localOptimizations={} localTerrainBatching={} backgroundThrottle={} adaptiveUploadBudget={} uploadBudgetKiB={} externalTerrainRenderer={}",
                 config.receiverHost, config.receiverPort, config.enabled, config.failOpen, config.compression,
                 config.responseCompression, config.immediateMinVertices, config.localOptimizations,
-                config.localTerrainBatching, externalTerrainRenderer);
+                config.localTerrainBatching, config.backgroundThrottle, config.adaptiveUploadBudget,
+                config.uploadBudgetKiB, externalTerrainRenderer);
+        LanRenderMod.LOGGER.info("LanRender custom engine ready: 20-byte compact terrain, region multi-draw, adaptive upload pacing, background throttle");
         if (externalTerrainRenderer) {
             LanRenderMod.LOGGER.info("Sodium/Embeddium detected: the external renderer draws terrain; LanRender offload and local terrain hooks are off.");
         }

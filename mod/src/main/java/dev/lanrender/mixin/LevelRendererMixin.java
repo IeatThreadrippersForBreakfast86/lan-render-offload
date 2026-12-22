@@ -3,8 +3,13 @@ package dev.lanrender.mixin;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.VertexBuffer;
 import dev.lanrender.client.LocalTerrainRenderer;
+import dev.lanrender.client.PerformanceEngine;
 import dev.lanrender.client.RemoteRenderer;
+import net.minecraft.client.Camera;
+import net.minecraft.client.DeltaTracker;
+import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
+import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.RenderType;
 import org.joml.Matrix4f;
 import org.spongepowered.asm.mixin.Mixin;
@@ -25,6 +30,24 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  */
 @Mixin(LevelRenderer.class)
 public abstract class LevelRendererMixin {
+    @Inject(method = "renderLevel", at = @At("HEAD"), cancellable = true, require = 0)
+    private void lanrender$beginFrame(DeltaTracker deltaTracker, boolean renderBlockOutline, Camera camera,
+                                      GameRenderer gameRenderer, LightTexture lightTexture,
+                                      Matrix4f modelView, Matrix4f projection, CallbackInfo ci) {
+        if (PerformanceEngine.shouldSkipRender()) {
+            ci.cancel();
+            return;
+        }
+        PerformanceEngine.beginFrame();
+    }
+
+    @Inject(method = "renderLevel", at = @At("RETURN"), require = 0)
+    private void lanrender$endFrame(DeltaTracker deltaTracker, boolean renderBlockOutline, Camera camera,
+                                    GameRenderer gameRenderer, LightTexture lightTexture,
+                                    Matrix4f modelView, Matrix4f projection, CallbackInfo ci) {
+        PerformanceEngine.endFrame();
+    }
+
     @Inject(method = "renderSectionLayer", at = @At("HEAD"), require = 0)
     private void lanrender$beforeSectionLayer(RenderType renderType, double x, double y, double z,
                                               Matrix4f modelView, Matrix4f projection, CallbackInfo ci) {

@@ -33,6 +33,12 @@ public final class LanRenderConfig {
     public boolean localOptimizations = true;
     /** Compact region-batched terrain renderer for solid, cutout and cutout_mipped layers. */
     public boolean localTerrainBatching = true;
+    /** Pause world drawing while the game window has no focus. */
+    public boolean backgroundThrottle = true;
+    /** Shrink the terrain page upload budget when frame time rises. */
+    public boolean adaptiveUploadBudget = true;
+    /** Base compact terrain bytes uploaded to GPU pages per frame (KiB). */
+    public int uploadBudgetKiB = 2048;
 
     public static LanRenderConfig load(Path configDir) {
         Path file = configDir.resolve("lanrender.json");
@@ -79,6 +85,7 @@ public final class LanRenderConfig {
         requestTimeoutMs = Math.max(100, requestTimeoutMs);
         autoReconnectMs = Math.max(100, autoReconnectMs);
         immediateMinVertices = Math.max(0, Math.min(1_000_000, immediateMinVertices));
+        uploadBudgetKiB = Math.max(64, Math.min(65536, uploadBudgetKiB));
     }
 
     public boolean localTerrain() {

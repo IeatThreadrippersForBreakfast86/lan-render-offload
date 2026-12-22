@@ -206,6 +206,12 @@ public final class LocalTerrainRenderer {
             if (mesh == null) {
                 return false;
             }
+            // Adaptive upload pacing: when this frame has used its compact
+            // upload budget, keep the stock VBO draw for now. The compact
+            // mesh stays on the VertexBuffer and is retried next frame.
+            if (!PerformanceEngine.tryReserveUpload(mesh.data.length)) {
+                return false;
+            }
             int vertexCount = mesh.vertexCount;
             int rx = TerrainRegionMath.regionCoord(sectionX, TerrainRegionMath.REGION_SECTIONS_X);
             int ry = TerrainRegionMath.regionCoord(sectionY, TerrainRegionMath.REGION_SECTIONS_Y);
