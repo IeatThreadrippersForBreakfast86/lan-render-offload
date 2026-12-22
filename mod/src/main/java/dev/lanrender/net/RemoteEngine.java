@@ -39,6 +39,7 @@ public final class RemoteEngine {
     private volatile boolean responseCompressionCache = true;
     private volatile int immediateMinVerticesCache = 4096;
     private volatile boolean localTerrainEnabledCache;
+    private volatile boolean arenaTerrainEnabledCache;
     private volatile boolean externalTerrainRendererCache;
 
     private RemoteEngine() {
@@ -63,6 +64,8 @@ public final class RemoteEngine {
             this.localTerrainEnabledCache = !this.offloadEnabled
                     && newConfig.localOptimizations && newConfig.localTerrainBatching
                     && !this.externalTerrainRendererCache;
+            this.arenaTerrainEnabledCache = this.localTerrainEnabledCache
+                    && LanRenderConfig.ENGINE_ARENA.equals(newConfig.terrainEngine);
         }
     }
 
@@ -91,6 +94,11 @@ public final class RemoteEngine {
     /** Local compact terrain path: offload is off and both local toggles are on. */
     public boolean localTerrainEnabled() {
         return localTerrainEnabledCache;
+    }
+
+    /** Local terrain uses the new arena engine instead of the classic page engine. */
+    public boolean arenaTerrainEnabled() {
+        return arenaTerrainEnabledCache;
     }
 
     /** True when Sodium or Embeddium is installed and owns terrain rendering. */

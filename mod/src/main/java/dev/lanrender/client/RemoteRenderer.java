@@ -87,7 +87,7 @@ public final class RemoteRenderer {
         return Boolean.TRUE.equals(BYPASS.get());
     }
 
-    static void setBypassed(boolean value) {
+    public static void setBypassed(boolean value) {
         BYPASS.set(value);
     }
 
@@ -146,7 +146,7 @@ public final class RemoteRenderer {
                 // Local fast path: compact region renderer when offload is off.
                 // The compact mesh was captured at upload time, so no full
                 // snapshot is needed here.
-                if (!hasChunkOffset || !LocalTerrainRenderer.enqueue(buffer, ox, oy, oz)) {
+                if (!hasChunkOffset || !TerrainEngine.enqueue(buffer, ox, oy, oz)) {
                     return false;
                 }
                 HANDLED_DRAW.set(buffer);
@@ -212,9 +212,9 @@ public final class RemoteRenderer {
             return;
         }
         if (!RemoteEngine.get().isEnabled()) {
-            if (LocalTerrainRenderer.isCurrentLayerActive()) {
+            if (TerrainEngine.isCurrentLayerActive()) {
                 try {
-                    LocalTerrainRenderer.flush(modelView, projection);
+                    TerrainEngine.flush(modelView, projection);
                 } finally {
                     batch.clear();
                 }
