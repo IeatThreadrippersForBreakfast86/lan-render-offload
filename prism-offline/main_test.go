@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,8 +49,8 @@ func TestSafeJoin(t *testing.T) {
 }
 
 func TestRenderInstallScript(t *testing.T) {
-	out := renderInstallScript("http://192.168.1.50:25571", "192.168.1.50", "change-me")
-	for _, placeholder := range []string{"__SERVER_URL__", "__HOST__", "__TOKEN__"} {
+	out := renderInstallScript("http://192.168.1.50:25571", "192.168.1.50", "change-me", 25570)
+	for _, placeholder := range []string{"__SERVER_URL__", "__HOST__", "__TOKEN__", "__RECEIVER_PORT__"} {
 		if strings.Contains(out, placeholder) {
 			t.Errorf("placeholder %s was not replaced", placeholder)
 		}
@@ -60,8 +61,16 @@ func TestRenderInstallScript(t *testing.T) {
 	if !strings.Contains(out, "DEFAULT_RECEIVER_HOST='192.168.1.50'") {
 		t.Error("receiver host default missing from install script")
 	}
+	if !strings.Contains(out, "DEFAULT_RECEIVER_PORT='25570'") {
+		t.Error("receiver port default missing from install script")
+	}
 	if !strings.Contains(out, "DEFAULT_TOKEN='change-me'") {
 		t.Error("token default missing from install script")
+	}
+	for _, want := range []string{"--pair-only", "pair_existing_config", "\"receiverPort\": $RECEIVER_PORT"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("install script is missing pairing support %q", want)
+		}
 	}
 	for _, step := range []string{"MCP_DATA", "MERGE_MAPPING", "jarsplitter", "AutoRenamingTool", "binarypatcher", "data/client.lzma"} {
 		if !strings.Contains(out, step) {
@@ -78,6 +87,36 @@ func TestRenderInstallScript(t *testing.T) {
 	}
 	if strings.Contains(out, "performance-mods") {
 		t.Error("install script must not install bundled third-party performance mods")
+	}
+}
+
+func TestRenderInstallScriptCustomReceiverPort(t *testing.T) {
+	out := renderInstallScript("http://192.168.1.50:25571", "192.168.1.50", "secret-token", 26000)
+	for _, want := range []string{"DEFAULT_RECEIVER_PORT='26000'", "\"receiverPort\": $RECEIVER_PORT"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("custom receiver port missing %q", want)
+		}
+	}
+	if strings.Contains(out, "DEFAULT_RECEIVER_PORT='25570'") {
+		t.Error("custom receiver port fell back to the default")
+	}
+}
+
+func TestServeRejectsBadReceiverSetup(t *testing.T) {
+	err := servePackage(context.Background(), serveOptions{
+		Dir: t.TempDir(), Port: 25571, Token: "x", Receiver: "missing-receiver.exe", ReceiverPort: 25571,
+	})
+	if err == nil || !strings.Contains(err.Error(), "must be different") {
+		t.Fatalf("same receiver and package port should fail clearly, got %v", err)
+	}
+	err = servePackage(context.Background(), serveOptions{
+		Dir: t.TempDir(), Port: 25571, Token: "x", ReceiverPort: 70000,
+	})
+	if err == nil || !strings.Contains(err.Error(), "invalid receiver port") {
+		t.Fatalf("bad receiver port should fail, got %v", err)
+	}
+	if _, err := startReceiver(filepath.Join(t.TempDir(), "missing-receiver.exe"), "x", 25570); err == nil {
+		t.Fatal("startReceiver accepted a missing executable")
 	}
 }
 
