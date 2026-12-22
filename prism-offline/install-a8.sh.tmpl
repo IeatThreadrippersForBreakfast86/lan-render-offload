@@ -7,6 +7,7 @@ set -euo pipefail
 
 DEFAULT_SERVER='__SERVER_URL__'
 DEFAULT_RECEIVER_HOST='__HOST__'
+DEFAULT_RECEIVER_PORT='__RECEIVER_PORT__'
 DEFAULT_TOKEN='__TOKEN__'
 
 NEOFORM_VERSION='1.21.1-20240808.144430'
@@ -14,11 +15,13 @@ NEO_VERSION='21.1.268'
 
 SERVER_URL="${LANRENDER_PRISM_SERVER:-$DEFAULT_SERVER}"
 RECEIVER_HOST="$DEFAULT_RECEIVER_HOST"
+RECEIVER_PORT="$DEFAULT_RECEIVER_PORT"
 TOKEN="${LANRENDER_TOKEN:-$DEFAULT_TOKEN}"
 PRISM_DIR="${PRISM_DIR:-}"
 REPLACE_INSTANCE=0
 KEEP_CACHE=0
 ENABLE_OFFLOAD=1
+PAIR_ONLY=0
 
 usage() {
   cat <<EOF
@@ -31,6 +34,10 @@ Usage: bash install-a8.sh [options]
   --token TOKEN       Receiver token (default: $TOKEN or LANRENDER_TOKEN)
   --prism-dir DIR     Prism data folder (default: auto-detect)
   --local-engine      Run the custom local engine (enabled=false, no receiver).
+  --pair-only         Pair an existing instance with the receiver on the Windows 11 PC.
+                      Changes only enabled, receiverHost, receiverPort and token in
+                      lanrender.json. No download and no reinstall. A missing or
+                      unreadable config is replaced with a fresh default config.
   --replace-instance  Delete an existing LanRender-1.21.1 instance and reinstall it
   --keep-cache        Keep the downloaded package in ~/.cache/lanrender-prism
   -h, --help          Show this help
@@ -59,6 +66,8 @@ while [ "$#" -gt 0 ]; do
       KEEP_CACHE=1; shift ;;
     --local-engine)
       ENABLE_OFFLOAD=0; shift ;;
+    --pair-only)
+      PAIR_ONLY=1; shift ;;
     -h|--help)
       usage; exit 0 ;;
     *)
@@ -77,16 +86,145 @@ if ! [[ "$RECEIVER_HOST" =~ ^[A-Za-z0-9.:_-]{1,253}$ ]]; then
   echo "Receiver host is not valid: $RECEIVER_HOST" >&2
   exit 2
 fi
+if ! [[ "$RECEIVER_PORT" =~ ^[0-9]+$ ]] || [ "$RECEIVER_PORT" -lt 1 ] || [ "$RECEIVER_PORT" -gt 65535 ]; then
+  echo "Receiver port is not valid: $RECEIVER_PORT" >&2
+  exit 2
+fi
 if ! [[ "$SERVER_URL" =~ ^https?://[A-Za-z0-9._:-]+$ ]]; then
   echo "Server URL is not valid: $SERVER_URL" >&2
   exit 2
 fi
-
-command -v tar >/dev/null 2>&1 || { echo "tar is required." >&2; exit 1; }
-if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
-  echo "curl or wget is required." >&2
-  exit 1
+if [ "$PAIR_ONLY" -eq 1 ] && [ "$ENABLE_OFFLOAD" -ne 1 ]; then
+  echo "--pair-only pairs with a receiver; do not combine it with --local-engine." >&2
+  exit 2
 fi
+if [ "$PAIR_ONLY" -eq 1 ] && [ "$REPLACE_INSTANCE" -eq 1 ]; then
+  echo "Use either --pair-only or --replace-instance, not both." >&2
+  exit 2
+fi
+command -v awk >/dev/null 2>&1 || { echo "awk is required." >&2; exit 1; }
+
+write_lanrender_config() {
+  local config="$1" enabled="$2"
+  mkdir -p "$(dirname "$config")"
+  cat > "$config" <<EOF
+{
+  "enabled": $enabled,
+  "receiverHost": "$RECEIVER_HOST",
+  "receiverPort": $RECEIVER_PORT,
+  "token": "$TOKEN",
+  "failOpen": true,
+  "connectTimeoutMs": 300,
+  "requestTimeoutMs": 3000,
+  "autoReconnectMs": 2000,
+  "compression": true,
+  "responseCompression": true,
+  "immediateMinVertices": 4096,
+  "localOptimizations": true,
+  "localTerrainBatching": true,
+  "backgroundThrottle": true,
+  "adaptiveUploadBudget": true,
+  "uploadBudgetKiB": 2048
+}
+EOF
+}
+
+pair_existing_config() {
+  local config="$1" tmp="${1}.pair.tmp"
+  mkdir -p "$(dirname "$config")"
+  if [ ! -s "$config" ]; then
+    write_lanrender_config "$config" true
+    return 0
+  fi
+  # Update only the flat top-level pairing keys and keep all other settings.
+  if awk -v host="$RECEIVER_HOST" -v port="$RECEIVER_PORT" -v token="$TOKEN" '
+    function skipws(s, p, n,    c) {
+      while (p <= n) {
+        c = substr(s, p, 1)
+        if (c == " " || c == "\t" || c == "\r" || c == "\n") p++
+        else break
+      }
+      return p
+    }
+    function readstr(s, p, n,    start, c) {
+      start = p
+      p++
+      while (p <= n) {
+        c = substr(s, p, 1)
+        if (c == "\\") { p += 2; continue }
+        if (c == "\"") { STRING = substr(s, start, p - start + 1); return p + 1 }
+        p++
+      }
+      return 0
+    }
+    function ensure(k, v) {
+      if (!(k in val)) { order[++count] = k }
+      val[k] = v
+    }
+    { buf = buf $0 "\n" }
+    END {
+      n = length(buf)
+      p = skipws(buf, 1, n)
+      if (substr(buf, p, 1) != "{") exit 2
+      p++
+      count = 0
+      while (1) {
+        p = skipws(buf, p, n)
+        c = substr(buf, p, 1)
+        if (c == "}") { p++; break }
+        if (c != "\"") exit 2
+        p = readstr(buf, p, n)
+        if (p == 0) exit 2
+        key = substr(STRING, 2, length(STRING) - 2)
+        p = skipws(buf, p, n)
+        if (substr(buf, p, 1) != ":") exit 2
+        p = skipws(buf, p + 1, n)
+        c = substr(buf, p, 1)
+        if (c == "\"") {
+          p = readstr(buf, p, n)
+          if (p == 0) exit 2
+          v = STRING
+        } else {
+          # Only flat JSON values are supported; fall back on nested objects or arrays.
+          if (c == "{" || c == "[") exit 2
+          start = p
+          while (p <= n) {
+            c = substr(buf, p, 1)
+            if (c == " " || c == "\t" || c == "\r" || c == "\n" || c == "," || c == "}") break
+            p++
+          }
+          v = substr(buf, start, p - start)
+          if (v == "") exit 2
+        }
+        if (!(key in val)) order[++count] = key
+        val[key] = v
+        p = skipws(buf, p, n)
+        c = substr(buf, p, 1)
+        if (c == ",") { p++; continue }
+        if (c == "}") { p++; break }
+        exit 2
+      }
+      if (skipws(buf, p, n) <= n) exit 2
+      ensure("enabled", "true")
+      ensure("receiverHost", "\"" host "\"")
+      ensure("receiverPort", port)
+      ensure("token", "\"" token "\"")
+      print "{"
+      for (i = 1; i <= count; i++) {
+        line = "  \"" order[i] "\": " val[order[i]]
+        if (i < count) line = line ","
+        print line
+      }
+      print "}"
+    }
+  ' "$config" > "$tmp"; then
+    mv "$tmp" "$config"
+  else
+    rm -f "$tmp"
+    echo "Existing config could not be read; writing a fresh config. Other settings reset to defaults." >&2
+    write_lanrender_config "$config" true
+  fi
+}
 
 download() {
   local url="$1" out="$2"
@@ -138,10 +276,32 @@ PRISM_DIR="$(cd "$PRISM_DIR" && pwd)"
 echo "Prism data folder: $PRISM_DIR"
 
 INST="$PRISM_DIR/instances/LanRender-1.21.1"
+if [ "$PAIR_ONLY" -eq 1 ]; then
+  if [ ! -d "$INST" ]; then
+    echo "The LanRender-1.21.1 instance was not found: $INST" >&2
+    echo "Run the normal install command first (without --pair-only)." >&2
+    exit 1
+  fi
+  CONFIG="$INST/minecraft/config/lanrender.json"
+  echo "Pairing the existing instance with receiver $RECEIVER_HOST:$RECEIVER_PORT ..."
+  pair_existing_config "$CONFIG"
+  echo
+  echo "Paired. The instance now uses the LAN render receiver."
+  echo "Config: $CONFIG"
+  echo "Start Prism Launcher and launch \"LAN Render 1.21.1\". Keep START-HERE.bat open on the Windows 11 PC."
+  exit 0
+fi
 if [ -d "$INST" ] && [ "$REPLACE_INSTANCE" -ne 1 ]; then
   echo "Instance already exists: $INST" >&2
   echo "Run again with --replace-instance to delete and reinstall this instance." >&2
   echo "That deletes the instance's worlds and settings." >&2
+  echo "To pair the existing instance without a reinstall, add --pair-only." >&2
+  exit 1
+fi
+
+command -v tar >/dev/null 2>&1 || { echo "tar is required." >&2; exit 1; }
+if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+  echo "curl or wget is required." >&2
   exit 1
 fi
 
@@ -333,26 +493,7 @@ ENABLED=true
 if [ "$ENABLE_OFFLOAD" -ne 1 ]; then
   ENABLED=false
 fi
-cat > "$INST/minecraft/config/lanrender.json" <<EOF
-{
-  "enabled": $ENABLED,
-  "receiverHost": "$RECEIVER_HOST",
-  "receiverPort": 25570,
-  "token": "$TOKEN",
-  "failOpen": true,
-  "connectTimeoutMs": 300,
-  "requestTimeoutMs": 3000,
-  "autoReconnectMs": 2000,
-  "compression": true,
-  "responseCompression": true,
-  "immediateMinVertices": 4096,
-  "localOptimizations": true,
-  "localTerrainBatching": true,
-  "backgroundThrottle": true,
-  "adaptiveUploadBudget": true,
-  "uploadBudgetKiB": 2048
-}
-EOF
+write_lanrender_config "$INST/minecraft/config/lanrender.json" "$ENABLED"
 cat > "$INST/instance.cfg" <<EOF
 [General]
 ConfigVersion=1.2
@@ -385,7 +526,7 @@ echo
 echo "Next steps:"
 echo "  1. Start Prism Launcher. Close it first if it was open."
 if [ "$ENABLE_OFFLOAD" -eq 1 ]; then
-  echo "  2. On the Windows 11 PC, start the render receiver with run-receiver.bat (token: $TOKEN)."
+  echo "  2. Keep the START-HERE window open on the Windows 11 PC (it runs the render receiver)."
 else
   echo "  2. Custom local engine is on. No receiver is needed."
   echo "     LAN offload is off (enabled=false)."
@@ -396,7 +537,8 @@ echo
 echo "Game folder: $INST/minecraft"
 echo "Java:        $JAVA"
 if [ "$ENABLE_OFFLOAD" -eq 1 ]; then
-  echo "Receiver:    $RECEIVER_HOST port 25570, token $TOKEN"
+  echo "Receiver:    $RECEIVER_HOST port $RECEIVER_PORT, token $TOKEN"
+  echo "Pair later:  keep START-HERE.bat open, then run: bash install-a8.sh --pair-only"
 else
   echo "Engine:      LanRender custom local engine"
 fi
