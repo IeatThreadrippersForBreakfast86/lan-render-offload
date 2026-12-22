@@ -42,8 +42,8 @@ import java.util.zip.ZipOutputStream;
  *
  * The ZIP contains the small Windows kit files plus prism-pack.tar. The tar holds
  * the Prism instance files, libraries, assets, Java 21, the Mojang mappings file
- * and the local performance engine mods; the A8 installer builds the last
- * NeoForge client files locally with the bundled Java.
+ * and the LanRender mod with the custom local engine; the A8 installer builds
+ * the last NeoForge client files locally with the bundled Java.
  *
  * This class has no Android dependencies so it can also be tested on a desktop JVM.
  */
@@ -80,54 +80,6 @@ public final class KitBuilder {
     static final String[] KIT_FILES = {
         "START-HERE.bat", "README.txt", "run-receiver.bat", "mmc-pack.json",
         "prism-offline.exe", "lanrender-receiver.exe", "lanrender-0.2.0.jar"
-    };
-    static final class PerfMod {
-        final String file;
-        final String url;
-        final String sha1;
-        final long size;
-        final String source;
-
-        PerfMod(String file, String url, String sha1, long size, String source) {
-            this.file = file;
-            this.url = url;
-            this.sha1 = sha1;
-            this.size = size;
-            this.source = source;
-        }
-    }
-    // Fixed local performance engine for the A8. The jars go into the tar under
-    // instance/minecraft/performance-mods/ and the installer copies them into
-    // mods/ only for local mode; Sodium owns terrain rendering and conflicts
-    // with the LAN offload chunk hook.
-    static final PerfMod[] PERFORMANCE_MODS = {
-        new PerfMod("sodium-neoforge-0.8.15+mc1.21.1.jar",
-                "https://cdn.modrinth.com/data/AANobbMI/versions/npJ9iftz/sodium-neoforge-0.8.15%2Bmc1.21.1.jar",
-                "68c5a80d9b4d9a11ff585862cc2ad4b5d44f1d2e", 1298426L, "Sodium 0.8.15"),
-        new PerfMod("lithium-neoforge-0.15.4+mc1.21.1.jar",
-                "https://cdn.modrinth.com/data/gvQqBUqZ/versions/DDUrRVCA/lithium-neoforge-0.15.4%2Bmc1.21.1.jar",
-                "97212e45c963730bbfc7c44780df99317814c21b", 774220L, "Lithium 0.15.4"),
-        new PerfMod("ferritecore-7.0.3-neoforge.jar",
-                "https://cdn.modrinth.com/data/uXXizFIs/versions/x7kQWVju/ferritecore-7.0.3-neoforge.jar",
-                "9563692efb708b6b568df27a01ec52f6311928ef", 121559L, "FerriteCore 7.0.3"),
-        new PerfMod("modernfix-neoforge-5.28.0+mc1.21.1.jar",
-                "https://cdn.modrinth.com/data/nmDcB62a/versions/bxqTIGhS/modernfix-neoforge-5.28.0%2Bmc1.21.1.jar",
-                "394ceee6751bb4139972337828d6b2fb61272a85", 643128L, "ModernFix 5.28.0"),
-        new PerfMod("ImmediatelyFast-NeoForge-1.6.15+1.21.1.jar",
-                "https://cdn.modrinth.com/data/5ZwdcRci/versions/EJzmEPZV/ImmediatelyFast-NeoForge-1.6.15%2B1.21.1.jar",
-                "f991166f7c82b493481c876e3c83c9fac4159671", 368896L, "ImmediatelyFast 1.6.15"),
-        new PerfMod("entityculling-neoforge-1.12.3-mc1.21.1.jar",
-                "https://cdn.modrinth.com/data/NNAgCjsB/versions/pp9lpd91/entityculling-neoforge-1.12.3-mc1.21.1.jar",
-                "70b0e98f8f44c7b2d00d9249a2c88b07ae2cf604", 1526850L, "EntityCulling 1.12.3"),
-        new PerfMod("moreculling-neoforge-1.21.1-1.0.11.jar",
-                "https://cdn.modrinth.com/data/51shyZVL/versions/ucyxnpWe/moreculling-neoforge-1.21.1-1.0.11.jar",
-                "ea5ea2c826af8d8d4682d6cd867acb8e8ea983e7", 337255L, "MoreCulling 1.0.11"),
-        new PerfMod("cloth-config-15.0.166-neoforge.jar",
-                "https://cdn.modrinth.com/data/9s6osm5g/versions/hKRoaPL6/cloth-config-15.0.166-neoforge.jar",
-                "f884a24fd4ff2f6ad94bc6524e5a03611f4eeb28", 1164704L, "Cloth Config 15.0.166"),
-        new PerfMod("dynamic-fps-3.11.4+minecraft-1.21.0-neoforge.jar",
-                "https://cdn.modrinth.com/data/LQ3K71Q1/versions/T238FZpQ/dynamic-fps-3.11.4%2Bminecraft-1.21.0-neoforge.jar",
-                "35b17e95b2b65930116ccc83e0cc358ac1bfcf9e", 220193L, "Dynamic FPS 3.11.4")
     };
     static final Charset UTF8 = Charset.forName("UTF-8");
     static final class TaskOrder implements Comparator<Task> {
@@ -282,12 +234,6 @@ public final class KitBuilder {
             List<Task> assets = new ArrayList<Task>(assetTree.values());
             Task jre = new Task("jre/" + JRE_NAME, JRE_URL, "", JRE_SHA256, JRE_SIZE, "Java 21 runtime");
             Task mojmap = new Task(MOJMAPS_PATH, MOJMAPS_URL, MOJMAPS_SHA1, null, MOJMAPS_SIZE, "Mojang mappings");
-            List<Task> perfMods = new ArrayList<Task>();
-            for (PerfMod m : PERFORMANCE_MODS) {
-                String path = "instance/minecraft/performance-mods/" + m.file;
-                perfMods.add(new Task(path, m.url, m.sha1, null, m.size, "performance mod " + m.source));
-            }
-
             totalBytes = 0;
             totalFiles = 0;
             for (Task t : libs) {
@@ -295,10 +241,6 @@ public final class KitBuilder {
                 totalFiles++;
             }
             for (Task t : assets) {
-                totalBytes += Math.max(0, t.size);
-                totalFiles++;
-            }
-            for (Task t : perfMods) {
                 totalBytes += Math.max(0, t.size);
                 totalFiles++;
             }
@@ -324,7 +266,6 @@ public final class KitBuilder {
             tar.addBytes("instance/patches/net.neoforged.json", neoRaw);
             tar.addFile("instance/minecraft/mods/lanrender-0.2.0.jar", new File(kitDir, "lanrender-0.2.0.jar"));
             tar.addBytes(idxPath, idxRaw);
-            processBatch(perfMods, false, tar, "Downloading performance mods...");
 
             processChunks(assets, 100, false, tar, "Downloading Minecraft assets...");
             processBatch(Collections.singletonList(mojmap), false, tar, "Downloading Mojang mappings...");
@@ -635,7 +576,7 @@ public final class KitBuilder {
             c.setInstanceFollowRedirects(false);
             c.setConnectTimeout(30000);
             c.setReadTimeout(60000);
-            c.setRequestProperty("User-Agent", "LanRenderKit/1.1 (Android)");
+            c.setRequestProperty("User-Agent", "LanRenderKit/1.2 (Android)");
             c.setRequestProperty("Accept-Encoding", "identity");
             if (rangeStart > 0) {
                 c.setRequestProperty("Range", "bytes=" + rangeStart + "-");
