@@ -91,34 +91,40 @@ lanrender-offline/
 2. Unzip the whole ZIP on the Windows 11 PC and open the `lanrender-offline`
    folder.
 3. Double-click `START-HERE.bat`. Allow private-network access if Windows
-   Firewall asks. Keep the window open.
-4. It runs `prism-offline.exe serve -dir "%~dp0." -token change-me` and prints
-   a LAN URL (for example `http://192.168.1.50:25571`) and two commands to run
-   on the Lubuntu laptop.
+   Firewall asks. One window starts both the render receiver (port 25570) and
+   the package server (port 25571) with the same token. Keep it open.
+4. The window shows the Windows address and the pairing command for the
+   Lubuntu laptop (for example `http://192.168.1.50:25571`).
 
 `START-HERE.bat` environment variables:
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `LANRENDER_TOKEN` | `change-me` | Receiver token written into the config on the Lubuntu laptop. |
+| `LANRENDER_TOKEN` | `change-me` | Token for the render receiver and the pairing command. |
 | `LANRENDER_HOST` | auto-detected LAN IP | Windows 11 PC IP or name written into the installer and config on the Lubuntu laptop. |
+| `LANRENDER_PORT` | `25570` | Render receiver port. |
 | `LANRENDER_PRISM_PORT` | `25571` | Package server port. |
 
 The token is the **render receiver token**. It does not lock the package HTTP
 server. The package server has no password and is plain HTTP; use a trusted LAN
-only and stop it after the install.
+only and stop the window after you finish playing. If port 25570 is already in
+use, stop the old receiver or old `START-HERE.bat` window first.
 
-### 4. Lubuntu laptop install (no internet)
+### 4. Lubuntu laptop install and pairing (no internet)
 
 Close Prism Launcher on the Lubuntu laptop. Open a terminal on the Lubuntu
-laptop and run the two commands shown on the Windows 11 PC, for example:
+laptop and run the install line shown on the Windows 11 PC, for example:
 
 ```bash
-curl -fsSL http://192.168.1.50:25571/install-a8.sh -o install-a8.sh
-bash install-a8.sh
+curl -fsSL http://192.168.1.50:25571/install-a8.sh -o install-a8.sh && bash install-a8.sh
 ```
 
-The script needs `bash`, `tar`, and `curl` or `wget` on the Lubuntu laptop. It:
+The Windows 11 PC writes its host address, receiver port and token into the
+served script. The new instance is paired automatically. No token or IP needs
+to be typed.
+
+The script needs `bash`, `awk`, `tar`, and `curl` or `wget` on the Lubuntu
+laptop. It:
 
 1. Finds the Prism data folder (`$XDG_DATA_HOME/PrismLauncher`,
    `~/.local/share/PrismLauncher`, or the Flatpak data path), or uses
@@ -138,8 +144,8 @@ The script needs `bash`, `tar`, and `curl` or `wget` on the Lubuntu laptop. It:
 5. Creates `<Prism data>/instances/LanRender-1.21.1` on the Lubuntu laptop,
    writes `instance.cfg` with the bundled Java path and tuned G1GC `JvmArgs`,
    and writes `minecraft/config/lanrender.json` with the Windows 11 PC as
-   receiver host, port 25570, token, `failOpen: true`, the custom engine keys
-   and tuned G1GC `JvmArgs`.
+   receiver host, receiver port (default 25570), token, `failOpen: true` and
+   the custom engine keys.
 6. Removes the unpack folder and, unless `--keep-cache` is given, the tar.
 
 Installer options:
@@ -150,12 +156,34 @@ Installer options:
 | `--host HOST` | Windows 11 PC IPv4 address or name (the receiver). Default from the Windows 11 PC. |
 | `--token TOKEN` | Receiver token. Default from the Windows 11 PC. |
 | `--prism-dir DIR` | Prism data folder on the Lubuntu laptop. Default: auto-detect. |
+| `--pair-only` | Pair an existing `LanRender-1.21.1` instance. Updates only `enabled`, `receiverHost`, `receiverPort` and `token` in a valid `lanrender.json`. A missing or unreadable config is replaced with defaults. No download and no reinstall. |
 | `--replace-instance` | Delete an existing `LanRender-1.21.1` instance first (deletes worlds and settings). |
 | `--keep-cache` | Keep the downloaded tar. |
 | `--local-engine` | Run the custom local engine: set `enabled: false` in the config. No receiver is needed. |
 | `-h`, `--help` | Show help. |
 
 Allow about 3 GB free on the Lubuntu laptop during install.
+
+#### Pair an existing instance without a reinstall
+
+To connect an existing `LanRender-1.21.1` instance to the Windows 11 PC, keep
+`START-HERE.bat` open on the Windows 11 PC and run its second one-line command
+on the Lubuntu laptop:
+
+```bash
+curl -fsSL http://192.168.1.50:25571/install-a8.sh -o install-a8.sh && bash install-a8.sh --pair-only
+```
+
+This is the fast path when the instance already exists, for example after a
+local-engine install or after the Windows 11 PC address changed. It downloads
+no package and keeps worlds and settings. Add
+`--prism-dir /path/to/PrismLauncher` if Prism is in a non-standard folder. For
+a valid flat JSON config, it replaces only `enabled` (set to `true`),
+`receiverHost`, `receiverPort` and `token`. If `lanrender.json` is missing or
+empty, it writes a fresh default config with the pairing values. If the file
+cannot be parsed (for example nested objects, arrays, broken JSON or trailing
+content), it warns and writes a fresh config, so other keys return to defaults.
+Worlds are not touched.
 
 #### Custom local engine
 
@@ -186,18 +214,22 @@ added or removed to switch modes. See
 [`docs/PERFORMANCE_ENGINE.md`](docs/PERFORMANCE_ENGINE.md). No frame rate or
 frame-drop result is guaranteed on the A8-6410.
 
-### 5. Receiver on the Windows 11 PC (no internet)
+### 5. Render receiver on the Windows 11 PC (no internet)
 
-Stop the package server with Ctrl+C, then double-click `run-receiver.bat` in
-the kit folder on the Windows 11 PC. It runs:
+`START-HERE.bat` already runs the render receiver with the same token as the
+pairing command. There is no second program to start and no token to copy.
+Leave its window open while you play.
+
+If you need to start only the receiver later, double-click `run-receiver.bat` in
+the kit folder. It runs:
 
 ```bat
 lanrender-receiver.exe -listen :25570 -token change-me -cache-mb 2048
 ```
 
 Allow private-network access if Windows Firewall asks. The token must match
-the one used for the install (both default to `change-me`). To change it,
-set the same `LANRENDER_TOKEN` before `START-HERE.bat` and `run-receiver.bat`.
+the one used for pairing (both default to `change-me`). To change it, set
+`LANRENDER_TOKEN` before `START-HERE.bat` (or `run-receiver.bat`).
 `run-receiver.bat` also reads `LANRENDER_PORT` (default `25570`) and
 `LANRENDER_CACHE_MB` (default `2048`).
 
@@ -211,7 +243,7 @@ finished chunk mesh from it and draws it.
 3. Open Launch and click **Launch Offline**.
 4. Open a single-player world.
 
-Keep `run-receiver.bat` running on the Windows 11 PC. When connected,
+Keep the `START-HERE.bat` window open on the Windows 11 PC. When connected,
 `logs/latest.log` on the Lubuntu laptop shows
 `Connected to LAN render receiver at <windows-pc-ip>:25570`.
 
@@ -270,11 +302,12 @@ The file name is unchanged, so delete or overwrite the old jar. Keep the config
 file; new keys get their defaults on launch. The custom engine is inside that
 jar; no extra jars are needed.
 
-To use LAN offload later, start the receiver on the Windows 11 PC and set
-`"enabled": true` and `receiverHost` to the Windows 11 PC address in
+To pair this instance with the Windows 11 PC later, double-click
+`START-HERE.bat` on the Windows 11 PC and run its `--pair-only` one-line
+command on the Lubuntu laptop. That keeps the instance's worlds and settings.
+You can also edit `enabled` and `receiverHost` in
 `instances/LanRender-1.21.1/minecraft/config/lanrender.json`, or rerun
-`install-local.sh --replace-instance --host <windows-pc-ip>` (or the served
-script with `--replace-instance --host <windows-pc-ip>`).
+`install-local.sh --replace-instance --host <windows-pc-ip>`.
 
 ---
 
@@ -290,21 +323,25 @@ internet. Put `prism-offline.exe`, `run-prism-offline.bat` and
    files, about 1043 MiB). The LanRender jar inside has the custom local
    engine. The patched NeoForge client files are already inside, so the
    installer on the Lubuntu laptop skips the local processor step.
-2. It serves the package on port 25571 and prints the two commands. Close
-   Prism on the Lubuntu laptop and run them there, for example:
+2. If `lanrender-receiver.exe` is in the same folder, it also starts the
+   render receiver with the same token, so one window is enough. It serves the
+   package on port 25571 and prints the one-line install command and the
+   one-line `--pair-only` command. Close Prism on the Lubuntu laptop and run the
+   install line there, for example:
 
    ```bash
-   curl -fsSL http://192.168.1.50:25571/install-a8.sh -o install-a8.sh
-   bash install-a8.sh
+   curl -fsSL http://192.168.1.50:25571/install-a8.sh -o install-a8.sh && bash install-a8.sh
    ```
 
-3. Stop the package server with Ctrl+C after the install, start
-   `run-receiver.bat` on the Windows 11 PC, then start Prism on the Lubuntu
-   laptop and click **Launch Offline**.
+   The instance is paired automatically. To pair an existing instance without
+   a download or reinstall, add `--pair-only` to the second command.
+3. Keep the window open while you play. Then start Prism on the Lubuntu laptop
+   and click **Launch Offline**. If no receiver was next to `prism-offline.exe`,
+   start `run-receiver.bat` on the Windows 11 PC and keep its window open.
 4. Later runs reuse `prism-pack\prism-pack.tar`. Use `prism-offline build` to
-   build without serving, or `prism-offline serve` to serve an existing
-   package. For local play with the custom engine, run the install command
-   with `--local-engine`.
+   build without serving, or `prism-offline serve -receiver lanrender-receiver.exe`
+   to serve an existing package with the receiver in the same window. For local
+   play with the custom engine, run the install command with `--local-engine`.
 
 If the Lubuntu laptop cannot reach the Windows 11 PC, run
 `prism-offline.exe serve -host <windows-pc-ip>` on the Windows 11 PC, allow
@@ -486,7 +523,7 @@ cd prism-offline
 ./build.sh        # go test ./..., then builds dist/prism-offline and .exe
 ```
 
-Windows: `cd prism-offline` then `build-windows.bat`. Tests: 6 Go tests.
+Windows: `cd prism-offline` then `build-windows.bat`. Tests: 11 Go tests.
 
 ### Android kit app
 
@@ -500,7 +537,7 @@ ANDROID_SDK_ROOT=/path/to/android-sdk android-app/build-apk.sh
 Output: `release/lanrender-kit.apk`. The script uses `aapt2`, `javac --release
 8 -parameters`, `d8 --min-api 26`, `zipalign` and `apksigner` with
 `android-app/debug.keystore` (created on first build, ignored by git). Min SDK
-26, target SDK 34, version 1.2.0 (versionCode 3). The app downloads only the
+26, target SDK 34, version 1.3.0 (versionCode 4). The app downloads only the
 game files, Java, mappings and APK kit files. It does not download extra
 performance mods; the custom engine is inside `lanrender-0.2.0.jar`.
 
@@ -535,9 +572,9 @@ about 1.04 GB.
 ### `prism-offline` commands
 
 ```text
-prism-offline run   [-mod lanrender-0.2.0.jar] [-out prism-pack] [-port 25571] [-token change-me] [-host IP]
+prism-offline run   [-mod lanrender-0.2.0.jar] [-out prism-pack] [-port 25571] [-token change-me] [-host IP] [-receiver EXE] [-receiver-port 25570]
 prism-offline build [-mod lanrender-0.2.0.jar] [-out prism-pack] [-jobs 16] [-keep]
-prism-offline serve [-dir prism-pack] [-port 25571] [-token change-me] [-host IP]
+prism-offline serve [-dir prism-pack] [-port 25571] [-token change-me] [-host IP] [-receiver EXE] [-receiver-port 25570]
 prism-offline version
 prism-offline help
 ```
@@ -551,11 +588,15 @@ prism-offline help
 | `-keep` | false | Keep staging folders after build. |
 | `-host` | auto LAN IP | Windows 11 PC IP or name written into the installer and config on the Lubuntu laptop. |
 | `-port` | `25571` | Package server port on the Windows 11 PC. |
-| `-token` | `LANRENDER_TOKEN` or `change-me` | Receiver token written into the config on the Lubuntu laptop. |
+| `-token` | `LANRENDER_TOKEN` or `change-me` | Token written into the pairing script and passed to `-receiver`. |
+| `-receiver` | none | Path to `lanrender-receiver.exe`. When set, `serve` or `run` starts it with the same token and stops it on exit. |
+| `-receiver-port` | `25570` | Port for the started render receiver. Must differ from `-port`. |
 
 `serve` needs `<dir>/prism-pack.tar` of at least 100 MiB. It serves `/`
 (plain-text status page), `/install-a8.sh` and `/prism-pack.tar` (HTTP Range
-supported). No password, no TLS. Run it on the Windows 11 PC.
+supported). No password, no TLS. Run it on the Windows 11 PC. With `-receiver`,
+it starts the receiver first, fails clearly if the receiver port is in use, and
+keeps both processes in one console window. Press Ctrl+C to stop both.
 
 ### Receiver flags
 
@@ -584,8 +625,10 @@ New-NetFirewallRule -DisplayName "LAN Render Receiver" -Direction Inbound -Proto
   Start again; the partial ZIP is removed.
 - **Lubuntu laptop cannot find Prism:** start Prism once on the Lubuntu laptop
   and sign in, or pass `--prism-dir /path/to/PrismLauncher`.
-- **"Instance already exists":** use `--replace-instance` (deletes worlds and
-  settings).
+- **"Instance already exists":** to keep the instance and only pair it with the
+  Windows 11 PC, run the `--pair-only` one-line command from the server window.
+  Use `--replace-instance` only when you want a fresh install (deletes worlds
+  and settings).
 - **Lubuntu laptop cannot reach the Windows 11 PC package server:** on the
   Windows 11 PC run `prism-offline.exe serve -host <windows-pc-ip>`, allow
   port 25571 on private networks, check same LAN. Guest Wi-Fi often blocks
@@ -597,13 +640,17 @@ New-NetFirewallRule -DisplayName "LAN Render Receiver" -Direction Inbound -Proto
   `Connected to LAN render receiver`; check the receiver on the Windows 11 PC
   is running, token matches, port 25570 open, and `enabled` / `failOpen` in
   `config/lanrender.json`.
-- **Token mismatch:** set the same `LANRENDER_TOKEN` before `START-HERE.bat`
-  and `run-receiver.bat` on the Windows 11 PC, or pass the same `-token`;
-  installer accepts `--token`.
-- **Change receiver host after install:** edit
-  `instances/LanRender-1.21.1/minecraft/config/lanrender.json` on the Lubuntu
-  laptop, or rerun the installer on the Lubuntu laptop with
-  `--host <windows-pc-ip>`.
+- **Token mismatch:** when `START-HERE.bat` starts both programs, the token always
+  matches. If you start `run-receiver.bat` separately, set the same
+  `LANRENDER_TOKEN` for both. Then run the `--pair-only` command again on the
+  Lubuntu laptop.
+- **Change receiver host or re-pair after a Windows IP change:** run the
+  `--pair-only` one-line command from the new `START-HERE.bat` window. It keeps
+  worlds and settings. You can also edit
+  `instances/LanRender-1.21.1/minecraft/config/lanrender.json` directly.
+- **Receiver port already in use:** stop the old receiver window (or the old
+  `START-HERE.bat` window), then start `START-HERE.bat` again. The package server
+  stops with a clear error and does not leave a half-started window behind.
 - **Run without receiver:** set `"enabled": false` or add
   `-Dlanrender.enabled=false`. For the custom local engine, install with
   `install-local.sh` or `install-a8.sh --local-engine`; check that
