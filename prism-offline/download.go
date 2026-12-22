@@ -108,7 +108,7 @@ func safeJoin(root, rel string) (string, error) {
 		return "", fmt.Errorf("empty relative path")
 	}
 	relOS := filepath.FromSlash(rel)
-	if filepath.IsAbs(relOS) {
+	if filepath.IsAbs(relOS) || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, "\\") || filepath.VolumeName(relOS) != "" {
 		return "", fmt.Errorf("absolute path is not allowed: %q", rel)
 	}
 	clean := filepath.Clean(relOS)
