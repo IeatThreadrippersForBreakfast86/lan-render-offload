@@ -213,12 +213,28 @@ installer script does the same steps as the installer from Part 1, but reads
    `"enabled": false` in `config/lanrender.json`, so the game renders locally
    and makes no receiver connection attempts.
 5. Start Prism Launcher, select **LAN Render 1.21.1**, open Launch, click
-   **Launch Offline**, and open a single-player world.
+   **Launch Offline**, and open a single-player world. With `enabled` false and
+   the default local keys true, supported terrain uses the local fast path and
+   no receiver is contacted. `logs/latest.log` shows
+   `Local terrain renderer active: 20-byte vertices, region multi-draw`.
 
-No internet and no Windows 11 PC are needed for this test. The mod uses normal
-local Minecraft rendering while `enabled` is false. To use LAN offload later,
-start the receiver on the Windows 11 PC and set `"enabled": true` and
-`receiverHost` to the Windows 11 PC address in
+No internet and no Windows 11 PC are needed for this test. The mod uses the
+local fast path while `enabled` is false: 20-byte compact vertices, 8 x 4 x 8
+section region pages and one multi-draw call per region page for `solid`,
+`cutout` and `cutout_mipped` terrain. Translucent and unsupported layers stay
+on the stock Minecraft path. New chunk meshes are packed once at upload time and
+the compact array is dropped after GPU upload; no 32-byte CPU snapshot is kept
+in local mode. Vanilla chunk generation still runs normally.
+
+To replace the mod jar on the Lubuntu laptop, close Prism and replace
+`instances/LanRender-1.21.1/minecraft/mods/lanrender-0.2.0.jar` with the new
+`release/lanrender-0.2.0.jar` (Flatpak path:
+`~/.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher/instances/LanRender-1.21.1/minecraft/mods/`).
+The file name is unchanged, so delete or overwrite the old jar. Keep the config
+file; new keys get their defaults on launch.
+
+To use LAN offload later, start the receiver on the Windows 11 PC and set
+`"enabled": true` and `receiverHost` to the Windows 11 PC address in
 `instances/LanRender-1.21.1/minecraft/config/lanrender.json`, or rerun the
 script with `--replace-instance --host <windows-pc-ip>`.
 
@@ -275,8 +291,11 @@ Firewall asks.
 
 ### Mod (Lubuntu laptop)
 
-1. Put `lanrender-0.2.0.jar` in the instance `mods` folder on the Lubuntu
-   laptop.
+1. If the instance already has `lanrender-0.2.0.jar`, close Prism and replace
+   it with the new jar. The file name is the same, so delete or overwrite the
+   old file in `instances/LanRender-1.21.1/minecraft/mods/` (Flatpak:
+   `~/.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher/instances/LanRender-1.21.1/minecraft/mods/`).
+   For a new instance, put `lanrender-0.2.0.jar` in the instance `mods` folder.
 2. Start the game once. It creates `config/lanrender.json`. Close the game.
 3. Set `receiverHost` to the Windows 11 PC IP or name, `receiverPort` to 25570
    and `token` to match the receiver PC.
@@ -303,16 +322,31 @@ where `192.168.1.50` is the Windows 11 PC.
 | `compression` | `true` | zlib-compress request frames over 256 bytes. |
 | `responseCompression` | `true` | Let the receiver compress responses. Set `false` on a fast LAN if sender CPU is the bottleneck. |
 | `immediateMinVertices` | `4096` | Smaller immediate draws stay on the local GPU. |
+| `localOptimizations` | `true` | Master switch for the local fast path when `enabled` is false. |
+| `localTerrainBatching` | `true` | Compact 20-byte region-batched terrain renderer for `solid`, `cutout` and `cutout_mipped` layers. Needs `localOptimizations=true`. |
 
 Missing keys take their defaults. JVM properties `lanrender.host`,
 `lanrender.port`, `lanrender.token` and `lanrender.enabled` override the file.
+Set either local key to `false` and restart to return to pure stock local
+rendering.
 
 ### Standalone mode
 
 For local rendering with no connection attempts, set `"enabled": false` in
-`config/lanrender.json` or add `-Dlanrender.enabled=false`. Minecraft then
-renders normally on the Lubuntu laptop. The mod still keeps CPU copies of
-static chunk meshes, which uses extra memory.
+`config/lanrender.json` or add `-Dlanrender.enabled=false`. With the default
+`localOptimizations=true` and `localTerrainBatching=true`, supported terrain
+layers use the local fast path: 20-byte compact vertices, 8 x 4 x 8 section
+region pages, one shared quad index buffer and one multi-draw call per region
+page. Translucent and other layers use the stock Minecraft path. New chunk
+meshes are packed directly at upload and the compact array is dropped after
+GPU upload, so local mode no longer keeps a 32-byte CPU snapshot for each
+chunk. Vanilla chunk generation still runs normally.
+
+To return to pure stock local rendering, set either local key to `false` and
+restart. A failed local shader or draw logs
+`Local terrain optimiser failed` and replays stock draws. The log also shows
+`Local terrain renderer active: 20-byte vertices, region multi-draw` when the
+local shader first becomes ready.
 
 With `"failOpen": true` and `enabled` true, the mod also falls back to local
 drawing when the receiver is down. It retries every 2 seconds, and one attempt
@@ -328,6 +362,12 @@ retries, use `enabled=false`.
 - Keep `-cache-mb` at 2048 unless high render distances need more.
 - Use a normal render distance. More visible chunks mean more receiver output
   each frame.
+- On the Lubuntu laptop with `enabled=false`, keep `localOptimizations` and
+  `localTerrainBatching` true. If terrain looks wrong, set
+  `localTerrainBatching` false to compare with stock rendering.
+- The local fast path packs each new chunk mesh once at upload and drops the
+  temporary compact copy after GPU upload. It does not skip or disable chunk
+  generation.
 
 ---
 
@@ -355,9 +395,11 @@ CI=true ./gradlew test --no-daemon
 ```
 
 On a low-RAM machine `CI=true` skips decompilation. Output:
-`mod/build/libs/lanrender-0.2.0.jar`. There are 8 JUnit tests: 5 unit tests
-and 3 live socket tests against `receiver/dist/lanrender-receiver` (build the
-receiver first or those 3 are skipped).
+`mod/build/libs/lanrender-0.2.0.jar`. There are 14 JUnit tests: 6
+`TerrainVertexCodecTest` tests (compact vertex packing, clamping, rejection and
+region math), 5 protocol unit tests and 3 live socket tests against
+`receiver/dist/lanrender-receiver` (build the receiver first or those 3 are
+skipped).
 
 ### Offline Prism package tool
 
@@ -480,7 +522,17 @@ New-NetFirewallRule -DisplayName "LAN Render Receiver" -Direction Inbound -Proto
   laptop, or rerun the installer on the Lubuntu laptop with
   `--host <windows-pc-ip>`.
 - **Run without receiver:** set `"enabled": false` or add
-  `-Dlanrender.enabled=false`.
+  `-Dlanrender.enabled=false`. Keep `localOptimizations` and
+  `localTerrainBatching` true for the local fast path.
+- **Local terrain looks wrong or missing:** check `logs/latest.log` for
+  `Local terrain renderer active: 20-byte vertices, region multi-draw` or
+  `Local terrain optimiser failed`. Set `"localTerrainBatching": false` (or
+  `"localOptimizations": false`) in `config/lanrender.json`, restart, and
+  compare with stock rendering.
+- **Replace the mod jar:** close Prism, replace
+  `instances/LanRender-1.21.1/minecraft/mods/lanrender-0.2.0.jar` with the new
+  `release/lanrender-0.2.0.jar`, then start Prism again. New config keys get
+  their defaults on launch.
 - **No Firewall prompt:** create the rules above as administrator.
 
 ## Security notes
