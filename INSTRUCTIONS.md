@@ -202,9 +202,11 @@ installer script does the same steps as the installer from Part 1, but reads
    bash install-local.sh
    ```
 
-   If Prism is in a non-standard folder, add
-   `--prism-dir /path/to/PrismLauncher`. If the instance already exists, add
-   `--replace-instance`.
+   Run the script as your normal user, not with `sudo`. If Prism is in a
+   non-standard folder, add `--prism-dir /path/to/PrismLauncher`. For the
+   Flatpak version, use
+   `--prism-dir "$HOME/.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher"`.
+   If the instance already exists, add `--replace-instance`.
 4. The script copies the libraries and assets into Prism, extracts the bundled
    Java 21, builds the patched NeoForge client files with the five offline
    processors, and creates the **LAN Render 1.21.1** instance. It sets

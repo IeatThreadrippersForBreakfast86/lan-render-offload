@@ -24,7 +24,7 @@ Usage: bash install-local.sh [options]
 
   --package FILE      prism-pack.tar from the kit ZIP. Default: search the current
                       folder and ./lanrender-offline.
-  --prism-dir DIR     Prism data folder (default: auto-detect).
+  --prism-dir DIR     Prism data folder (default: auto-detect, including Flatpak).
   --host HOST         Windows 11 PC receiver address written into the config.
                       This also turns LAN offload on. Default: off (local play).
   --token TOKEN       Receiver token written into the config (default: change-me).
@@ -97,20 +97,44 @@ fi
 PACKAGE="$(cd "$(dirname "$PACKAGE")" && pwd)/$(basename "$PACKAGE")"
 echo "Package: $PACKAGE"
 
+is_prism_data_dir() {
+  local d="$1"
+  [ -d "$d" ] || return 1
+  [ -f "$d/accounts.json" ] || [ -f "$d/prismlauncher.cfg" ] || \
+    [ -d "$d/instances" ] || [ -d "$d/libraries" ] || [ -d "$d/assets" ]
+}
+
 find_prism_dir() {
-  local d
+  local d flatpak_data
   local candidates=()
   if [ -n "${XDG_DATA_HOME:-}" ]; then
     candidates+=("$XDG_DATA_HOME/PrismLauncher")
   fi
   candidates+=("$HOME/.local/share/PrismLauncher")
-  candidates+=("$HOME/.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher")
+  flatpak_data="$HOME/.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher"
+  candidates+=("$flatpak_data")
+  shopt -s nullglob
+  for d in "$HOME"/.var/app/*/data/PrismLauncher; do
+    candidates+=("$d")
+  done
+  shopt -u nullglob
   for d in "${candidates[@]}"; do
-    if [ -d "$d" ] && { [ -f "$d/accounts.json" ] || [ -f "$d/prismlauncher.cfg" ] || [ -d "$d/instances" ]; }; then
+    if is_prism_data_dir "$d"; then
       printf '%s\n' "$d"
       return 0
     fi
   done
+  for d in "${candidates[@]}"; do
+    if [ -d "$d" ]; then
+      printf '%s\n' "$d"
+      return 0
+    fi
+  done
+  if command -v flatpak >/dev/null 2>&1 && flatpak info org.prismlauncher.PrismLauncher >/dev/null 2>&1; then
+    mkdir -p "$flatpak_data" || return 1
+    printf '%s\n' "$flatpak_data"
+    return 0
+  fi
   return 1
 }
 
@@ -119,7 +143,10 @@ if [ -n "$PRISM_DIR" ]; then
 else
   if ! PRISM_DIR="$(find_prism_dir)"; then
     echo "Could not find the Prism Launcher data folder." >&2
-    echo "Start Prism once and sign in, then run this script again." >&2
+    echo "Run the script as your normal user, not with sudo." >&2
+    echo "Start Prism once, then run this script again." >&2
+    echo "Checked: $HOME/.local/share/PrismLauncher" >&2
+    echo "Checked: $HOME/.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher" >&2
     echo "Or pass --prism-dir /path/to/PrismLauncher." >&2
     exit 1
   fi
