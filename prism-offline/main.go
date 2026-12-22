@@ -14,7 +14,7 @@ import (
 	"syscall"
 )
 
-const toolVersion = "1.3.0"
+const toolVersion = "1.4.0"
 
 func usage() {
 	fmt.Print(`prism-offline - offline Prism package builder and LAN server for LAN Render Offload
@@ -25,13 +25,15 @@ NeoForge 21.1.268, LanRender 0.2.0 with the custom local engine, and Java 21
 needs no internet or downloads on the Lubuntu laptop.
 
 Usage:
-  prism-offline run   [-mod lanrender-0.2.0.jar] [-out prism-pack] [-port 25571] [-token change-me] [-host IP]
+  prism-offline run   [-mod lanrender-0.2.0.jar] [-out prism-pack] [-port 25571] [-token change-me] [-host IP] [-receiver EXE] [-receiver-port 25570]
       Build the package if prism-pack\prism-pack.tar does not exist, then serve it.
   prism-offline build [-mod lanrender-0.2.0.jar] [-out prism-pack] [-jobs 16] [-keep]
       Build only. Needs internet on this PC (about 1.2 GB of downloads).
-  prism-offline serve [-dir prism-pack] [-port 25571] [-token change-me] [-host IP]
+  prism-offline serve [-dir prism-pack] [-port 25571] [-token change-me] [-host IP] [-receiver EXE] [-receiver-port 25570]
       Serve an existing package. Needs no internet. Also serves the kit made by
-      the LAN Render Kit Android app (tar next to prism-offline.exe).
+      the LAN Render Kit Android app (tar next to prism-offline.exe). With
+      -receiver, it also starts the render receiver with the same token so one
+      window is enough for pairing and play.
   prism-offline version
   prism-offline help
 
@@ -86,7 +88,9 @@ func addServeFlags(fs *flag.FlagSet, o *serveOptions) {
 	}
 	fs.StringVar(&o.Host, "host", "", "Windows 11 PC IPv4 address or name written into the Lubuntu laptop installer")
 	fs.IntVar(&o.Port, "port", 25571, "TCP port for the package server on the Windows 11 PC")
-	fs.StringVar(&o.Token, "token", defaultToken, "receiver token written into the Lubuntu laptop config")
+	fs.StringVar(&o.Token, "token", defaultToken, "receiver token written into the Lubuntu laptop config and passed to -receiver")
+	fs.StringVar(&o.Receiver, "receiver", "", "path to lanrender-receiver to start with the same token (optional)")
+	fs.IntVar(&o.ReceiverPort, "receiver-port", 25570, "TCP port for the started render receiver")
 }
 
 func cmdBuild(args []string) error {
