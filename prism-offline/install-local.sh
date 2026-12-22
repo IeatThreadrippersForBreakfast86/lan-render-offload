@@ -97,44 +97,54 @@ fi
 PACKAGE="$(cd "$(dirname "$PACKAGE")" && pwd)/$(basename "$PACKAGE")"
 echo "Package: $PACKAGE"
 
-is_prism_data_dir() {
-  local d="$1"
-  [ -d "$d" ] || return 1
-  [ -f "$d/accounts.json" ] || [ -f "$d/prismlauncher.cfg" ] || \
-    [ -d "$d/instances" ] || [ -d "$d/libraries" ] || [ -d "$d/assets" ]
-}
-
 find_prism_dir() {
   local d flatpak_data
-  local candidates=()
-  if [ -n "${XDG_DATA_HOME:-}" ]; then
-    candidates+=("$XDG_DATA_HOME/PrismLauncher")
-  fi
-  candidates+=("$HOME/.local/share/PrismLauncher")
+  local flatpak_candidates=()
+  local other_candidates=()
   flatpak_data="$HOME/.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher"
-  candidates+=("$flatpak_data")
+  flatpak_candidates+=("$flatpak_data")
   shopt -s nullglob
   for d in "$HOME"/.var/app/*/data/PrismLauncher; do
-    candidates+=("$d")
+    case "$d" in
+      "$flatpak_data") ;;
+      *) flatpak_candidates+=("$d") ;;
+    esac
   done
   shopt -u nullglob
+  if [ -n "${XDG_DATA_HOME:-}" ]; then
+    other_candidates+=("$XDG_DATA_HOME/PrismLauncher")
+  fi
+  other_candidates+=("$HOME/.local/share/PrismLauncher")
+  local candidates=("${flatpak_candidates[@]}" "${other_candidates[@]}")
+
+  # 1. A folder with real Prism data (config, account, or a non-empty instances folder).
   for d in "${candidates[@]}"; do
-    if is_prism_data_dir "$d"; then
+    if [ -f "$d/accounts.json" ] || [ -f "$d/prismlauncher.cfg" ] || \
+       { [ -d "$d/instances" ] && [ -n "$(ls -A "$d/instances" 2>/dev/null)" ]; }; then
       printf '%s\n' "$d"
       return 0
     fi
   done
+  # 2. A folder with other Prism data.
   for d in "${candidates[@]}"; do
-    if [ -d "$d" ]; then
+    if [ -d "$d/instances" ] || [ -d "$d/libraries" ] || [ -d "$d/assets" ]; then
       printf '%s\n' "$d"
       return 0
     fi
   done
+  # 3. Flatpak app is installed: use its data folder.
   if command -v flatpak >/dev/null 2>&1 && flatpak info org.prismlauncher.PrismLauncher >/dev/null 2>&1; then
     mkdir -p "$flatpak_data" || return 1
     printf '%s\n' "$flatpak_data"
     return 0
   fi
+  # 4. Any existing folder with files.
+  for d in "${candidates[@]}"; do
+    if [ -d "$d" ] && [ -n "$(ls -A "$d" 2>/dev/null)" ]; then
+      printf '%s\n' "$d"
+      return 0
+    fi
+  done
   return 1
 }
 
