@@ -35,6 +35,10 @@ prism-offline/*.exe
 prism-offline/prism-pack/
 *.tar.part
 
+# Android kit APK build output
+android-app/build/
+android-app/debug.keystore
+
 # OS
 .DS_Store
 Thumbs.db
