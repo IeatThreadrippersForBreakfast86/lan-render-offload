@@ -144,7 +144,7 @@ Checked in the build environment:
   6 classic codec tests, 5 allocator tests, 8 new arena codec and region
   tests, 5 protocol tests and 3 receiver socket tests. The arena engine,
   classic engine, dispatcher and A/B timing code compile.
-- `prism-offline` 1.3.0 builds and its Go tests pass.
+- `prism-offline` 1.4.0 builds and its Go tests pass.
 - The package builder creates the tar without any
   `instance/minecraft/performance-mods/` folder.
 - The install scripts were tested against a fake Prism folder in local and

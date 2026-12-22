@@ -3,8 +3,10 @@
 An Android 8.0+ app for the case where the **Lubuntu laptop** needs an offline
 Prism instance and the **Windows 11 PC** has no internet to download the game
 files. The phone downloads everything and writes one kit ZIP. On the Windows 11
-PC the ZIP is unzipped and `START-HERE.bat` serves the package to the Lubuntu
-laptop over LAN.
+PC the ZIP is unzipped and `START-HERE.bat` starts the render receiver and the
+package server together in one window. The Lubuntu laptop installs with one
+line and pairs automatically; an existing instance pairs with one `--pair-only`
+line.
 
 ## What the app does
 
@@ -38,10 +40,13 @@ jar contains the custom local engine.
 
 The install script (`install-a8.sh`, served by `prism-offline.exe` from the
 Windows 11 PC) runs on the Lubuntu laptop. It copies the files into Prism on
-the Lubuntu laptop and runs five NeoForge processors locally with the bundled
-Java 21. It does not run `DOWNLOAD_MOJMAPS`; the Mojang mappings file is in the
-kit. The Windows 11 PC (package server and receiver) and the Lubuntu laptop
-need no internet during install or play.
+the Lubuntu laptop, pairs the instance with the Windows 11 PC, and runs five
+NeoForge processors locally with the bundled Java 21. It does not run
+`DOWNLOAD_MOJMAPS`; the Mojang mappings file is in the kit. The Windows 11 PC
+(package server and receiver) and the Lubuntu laptop need no internet during
+install or play. On an existing instance, `--pair-only` updates only the
+pairing keys without a download or reinstall. If `lanrender.json` is missing or
+cannot be parsed, it warns and writes a fresh config with defaults.
 
 ## Build
 
@@ -60,7 +65,7 @@ must exist first. Then run:
 ANDROID_SDK_ROOT=/path/to/android-sdk android-app/build-apk.sh
 ```
 
-Output: `release/lanrender-kit.apk` 1.2.0 (debug-signed with
+Output: `release/lanrender-kit.apk` 1.3.0 (debug-signed with
 `android-app/debug.keystore`, which is generated on first build and ignored by
 git).
 
@@ -106,5 +111,5 @@ progress to stdout.
   the user starts again.
 - The phone needs Wi-Fi and about 1 GB for the ZIP plus at least 400 MiB of
   free temporary space in the app cache.
-- The 1.2.0 APK was built and its signature was verified here. It was not
+- The 1.3.0 APK was built and its signature was verified here. It was not
   installed on an emulator or a physical phone.

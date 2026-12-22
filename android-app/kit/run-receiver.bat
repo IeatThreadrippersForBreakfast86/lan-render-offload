@@ -1,5 +1,6 @@
 @echo off
-rem Start the LAN Render Offload receiver on Windows 11.
+rem Start only the LAN Render Offload receiver on Windows 11.
+rem START-HERE.bat normally starts the receiver and the package server together.
 rem Set LANRENDER_TOKEN and LANRENDER_PORT in the environment to override.
 setlocal
 cd /d "%~dp0"
@@ -24,7 +25,7 @@ if exist "lanrender-receiver.exe" (
 
 echo Starting LAN Render Offload receiver on TCP port %PORT%.
 echo Token: %TOKEN%
-echo Use the same token in config\lanrender.json on the Minecraft client.
+echo Use START-HERE.bat to start the receiver and package server together for pairing.
 echo Press Ctrl+C to stop.
 echo.
 "%EXE%" -listen ":%PORT%" -token "%TOKEN%" -cache-mb %CACHE_MB%
