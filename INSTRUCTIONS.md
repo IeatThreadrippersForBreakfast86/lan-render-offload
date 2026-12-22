@@ -207,7 +207,7 @@ Installer options:
 | `--local-engine` | Run the custom local engine: set `enabled: false` in the config. No receiver is needed. |
 | `-h`, `--help` | Show help. |
 
-Allow about 4 GB free on the Lubuntu laptop during install.
+Allow about 3 GB free on the Lubuntu laptop during install.
 
 #### Pair an existing instance without a reinstall
 
@@ -235,10 +235,9 @@ Worlds are not touched.
 Use `bash install-a8.sh --local-engine` for local play without the Windows 11
 PC. The installer writes `"enabled": false`, `"localOptimizations": true`,
 `"localTerrainBatching": true`, `"backgroundThrottle": true`,
-`"adaptiveUploadBudget": true`, `"terrainEngine": "arena"` and
-`"uploadBudgetKiB": 2048`, and writes tuned G1GC `JvmArgs` to `instance.cfg`.
-It does not install Sodium or support mods, lower video settings or force a
-heap size.
+`"adaptiveUploadBudget": true` and `"uploadBudgetKiB": 2048`, and writes tuned
+G1GC `JvmArgs` to `instance.cfg`. It does not install Sodium or support mods,
+lower video settings or force a heap size.
 
 LanRender itself draws supported terrain with the default arena engine:
 16-byte compact vertices, 8 x 4 x 8 section regions, one growable arena per
@@ -352,7 +351,8 @@ To pair this instance with the Windows 11 PC later, double-click
 `START-HERE.bat` on the Windows 11 PC and run its `--pair-only` one-line
 command on the Lubuntu laptop. That keeps the instance's worlds and settings.
 You can also edit `enabled` and `receiverHost` in
-`instances/LanRender-1.21.1/minecraft/config/lanrender.json`, or use
+`instances/LanRender-1.21.1/minecraft/config/lanrender.json`, or rerun
+`install-local.sh --replace-instance --host <windows-pc-ip>`, or use
 **Mods** > **LAN Render Offload** > **Config** in the game.
 
 ---
