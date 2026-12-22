@@ -120,9 +120,13 @@ terrain shaders.
 - If the per-frame upload budget is used up, the chunk stays on its stock VBO
   until a later frame has room.
 - If allocation fails, the chunk is drawn with the stock path.
-- If shader compile/link or a draw fails, all queued chunks for that layer are
-  replayed with the stock shader and VBO. A shader failure turns the arena
-  engine off for the session. The mod logs a warning once per 10 seconds.
+- If shader compile/link or a draw fails, queued chunks not yet drawn for
+  that layer are replayed with the stock shader and VBO. A shader failure
+  turns the arena engine off for the session and logs a warning once per
+  10 seconds. Chunks already uploaded to an arena draw with the stock VBO
+  after that until they are rebuilt, and new uploads use the classic engine
+  when `terrainEngine` is `"arena"`. If the arena `next` path is unavailable,
+  the classic engine handles new uploads and old chunks stay on stock draws.
 - The current GL program, VAO and active texture unit are saved and restored
   around the arena draw.
 - Vanilla still receives its normal `VertexBuffer.upload`; the compact copy is

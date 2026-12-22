@@ -6,8 +6,9 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
 /**
- * Packs vanilla BLOCK-format terrain vertices into 20-byte render-region
- * vertices, following the compact layout used by modern Minecraft renderers.
+ * Original 20-byte compact vertex codec written for this mod's classic page
+ * engine (the fallback when {@code terrainEngine} is {@code "classic"}).
+ * Packs vanilla BLOCK-format terrain vertices into five 32-bit words.
  *
  * <p>Raw input is the vanilla 32-byte layout (or any layout that has position,
  * colour, UV0 and UV2). Output is five little-endian 32-bit words:</p>

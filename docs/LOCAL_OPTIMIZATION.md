@@ -25,7 +25,7 @@ search of Khronos / Mesa documentation and Minecraft 1.21.1 API references.
 
 | Source | Finding | Effect on this design |
 | --- | --- | --- |
-| [Sodium rendering engine (DeepWiki)](https://deepwiki.com/CaffeineMC/sodium/3-rendering-engine), [chunk rendering pipeline](https://deepwiki.com/CaffeineMC/sodium/3.1-chunk-rendering-pipeline), [GPU memory management](https://deepwiki.com/CaffeineMC/sodium/3.4-gpu-memory-management) | Sodium cuts terrain CPU and driver cost with compact chunk vertices, region-based shared GPU buffers, multi-draw submission and asynchronous chunk meshing. | Main model for the local fast path: compact vertices, regions, shared index buffer and multi-draw. Async meshing was left out because it touches the vanilla chunk build pipeline and is much higher risk. |
+| [Sodium rendering engine (DeepWiki)](https://deepwiki.com/CaffeineMC/sodium/3-rendering-engine), [chunk rendering pipeline](https://deepwiki.com/CaffeineMC/sodium/3.1-chunk-rendering-pipeline), [GPU memory management](https://deepwiki.com/CaffeineMC/sodium/3.4-gpu-memory-management) | Sodium cuts terrain CPU and driver cost with compact chunk vertices, region-based shared GPU buffers, multi-draw submission and synchronous chunk meshing. | Main model for the local fast path: compact vertices, regions, shared index buffer and multi-draw. Async meshing was left out because it touches the vanilla chunk build pipeline and is much higher risk. |
 | [Sodium compact chunk vertex format](https://github.com/CaffeineMC/sodium) | Sodium packs a terrain vertex into 20 bytes against vanilla's 32-byte `DefaultVertexFormat.BLOCK` (about 37.5% less data). | New 20-byte vertex layout with quantised position, RGBA8 colour, 16-bit UVs, 8-bit block/sky light and an 8-bit section index. |
 | [Sodium PR #2421](https://github.com/CaffeineMC/sodium-fabric/pull/2421) | Combining adjacent chunk draws into fewer draw commands gave large but highly variable FPS gains (GPU and driver dependent). | Draw chunks through one `glMultiDrawElementsBaseVertex` per region page. No FPS number is claimed for the A8. |
 | [Sodium issue #3149](https://github.com/CaffeineMC/sodium/issues/3149) | Greedy meshing needs per-vertex attributes removed or moved into textures; it is not practical while keeping the vanilla shader attribute path. | Greedy meshing is not used. The mod keeps vanilla face geometry and only changes storage and submission. |
@@ -110,9 +110,9 @@ three alpha cutoffs: none for solid, `0.1` for cutout, `0.5` for cutout_mipped.
   additive. If a chunk is not a QUADS mesh without explicit indices, has an
   unexpected vertex layout, is too large, or page allocation fails, that chunk
   is drawn immediately with the stock path.
-- If shader compile/link or the compact draw fails, all queued chunks for the
-  layer are replayed with the stock shader and VBO. A shader failure disables
-  retries for the session and logs once per 10 seconds.
+- If shader compile/link or the compact draw fails, queued chunks not yet
+  drawn for the layer are replayed with the stock shader and VBO. A shader
+  failure disables retries for the session and logs once per 10 seconds.
 - The current GL program, VAO and active texture unit are saved and restored
   around the compact draw, so vanilla shader state stays consistent.
 
@@ -127,10 +127,11 @@ three alpha cutoffs: none for solid, `0.1` for cutout, `0.5` for cutout_mipped.
 - Static chunk snapshots are not captured at all when offload is off and local
   terrain optimisations are off.
 - In local terrain mode, `VertexBuffer.upload` packs the BLOCK mesh straight
-  into a 20-byte compact array with `TerrainVertexCodec.compressBlock` and does
-  not create a `MeshSnapshot` (no 32-byte copy, protocol element list or index
-  copy). The compact array is released after the chunk is uploaded to its GPU
-  page.
+  into a compact array and does not create a `MeshSnapshot` (no 32-byte copy,
+  protocol element list or index copy). The arena engine uses the 16-byte
+  `ArenaVertexCodec`; the classic engine uses the 20-byte
+  `TerrainVertexCodec.compressBlock`. The compact array is released after the
+  chunk is uploaded to GPU memory.
 - Cached chunk draws look up `ChunkEntry` by buffer, revision, layer and section
   coordinates. A `RegionKey` is created only for a new or changed mesh, never
   per chunk per frame.
