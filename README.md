@@ -395,6 +395,7 @@ Config keys in `config/lanrender.json`:
 | `backgroundThrottle` | `true` | Pause world drawing while the game window has no focus. |
 | `adaptiveUploadBudget` | `true` | Shrink the compact terrain upload budget when frame time rises. |
 | `uploadBudgetKiB` | `2048` | Fast-frame compact terrain upload budget per frame (64 to 65536 KiB). |
+| `abTiming` | `false` | Alternate 10 s of custom terrain and 10 s of stock terrain, then log frame times. Local mode only. |
 
 Set `localOptimizations` or `localTerrainBatching` to `false` to return to pure
 stock local rendering. Restart the game after a change. A new version of
@@ -431,6 +432,14 @@ In local mode the mod does not contact the receiver. The engine combines:
 - Tuned G1GC flags in `instance.cfg`, with no forced `-Xms`/`-Xmx` and no
   lowered video settings.
 
+To compare both terrain paths on the A8, set `"abTiming": true` in
+`config/lanrender.json` and restart. The game alternates 10 s of the custom
+engine and 10 s of stock terrain, writes `A/B timing custom engine: ...` and
+`A/B timing stock terrain: ...` lines to `logs/latest.log`, then a cumulative
+`A/B summary: ...` line. The measured value is the gap between `renderLevel`
+starts. Gaps of 1 second or more are ignored. This works only in local terrain
+mode.
+
 Both installers write `"enabled": false`, `"localOptimizations": true`,
 `"localTerrainBatching": true`, `"backgroundThrottle": true`,
 `"adaptiveUploadBudget": true` and `"uploadBudgetKiB": 2048` in local mode.
@@ -444,8 +453,8 @@ If another mod installs Sodium or Embeddium, LanRender detects it through
 NeoForge `ModList` and turns off its offload and local terrain hooks.
 `LevelRendererMixin` injectors use `require = 0` so the game still starts when
 Sodium overwrites `renderSectionLayer`. The mod logs
-`Sodium/Embeddium detected: the external renderer draws terrain; LanRender
-offload and local terrain hooks are off.` See
+`Sodium/Embeddium detected: the external renderer draws terrain; LanRender`
+`offload and local terrain hooks are off.` See
 [`docs/PERFORMANCE_ENGINE.md`](docs/PERFORMANCE_ENGINE.md) for design, JVM
 flags, quality notes and limits.
 
@@ -548,7 +557,7 @@ timeouts, `Accept-Encoding: identity`, four attempts with 1/2/3 s backoff,
 HTTP Range resume for partial files, and SHA-1/SHA-256/size checks before a
 file enters the tar. Eight download threads run at a time. Temporary batch
 files live in the app cache and are deleted after each batch. Before starting,
-the app requires at least 512 MiB free in its temp area.
+the app requires at least 400 MiB free in its temp area.
 
 ### What the kit contains
 
@@ -765,7 +774,8 @@ Checked in the build environment (Lubuntu VM, no display):
   region wrapping and section-index layout), 5 protocol unit tests and 3 live
   socket tests against the compiled Linux receiver. The custom engine code
   (`PerformanceEngine`, `LocalTerrainRenderer`) and the `LevelRendererMixin`
-  `renderLevel` frame hooks compile; they were not run in Minecraft.
+  `renderLevel` frame hooks and the A/B timing mode compile; they were not run
+  in Minecraft.
 - The receiver's 12 Go tests pass: projection, clipping, lighting, quad
   expansion, frame compression, request codecs, batch request and response
   codecs, mesh cache reuse, mesh revision replacement, AABB culling and compact
@@ -807,9 +817,10 @@ Checked in the build environment (Lubuntu VM, no display):
 Not checked:
 
 - The mod was not launched inside Minecraft in this environment. Mixin
-  application, the `renderLevel` frame hooks, adaptive upload pacing,
-  background throttle, GLSL shader on the A8 driver, visuals and performance
-  are unverified. Check `logs/latest.log` on the real client.
+  application, the `renderLevel` frame hooks, A/B timing alternation and log
+  summaries, adaptive upload pacing, background throttle, GLSL shader on the
+  A8 driver, visuals and performance are unverified. Check `logs/latest.log`
+  on the real client.
 - Prism Launcher was not installed or opened in this environment, and the
   installers were not run on the real Lubuntu laptop. The package server and
   install scripts ran on the Linux VM. `prism-offline.exe` and the Windows kit
