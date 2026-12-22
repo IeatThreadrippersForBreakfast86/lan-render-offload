@@ -17,14 +17,20 @@ a complete offline Prism setup on a phone, writes one ZIP, and the Windows 11
 PC serves that ZIP to the Lubuntu laptop over the LAN. After that, the Lubuntu
 laptop needs no internet to install Prism or play.
 
+For local play without a receiver, the offline package also includes a local
+performance engine: Sodium (a rendering-engine replacement) plus Lithium,
+FerriteCore, ModernFix, ImmediatelyFast, EntityCulling, MoreCulling, Cloth
+Config and Dynamic FPS. It keeps vanilla video quality and adds tuned G1GC
+flags. See [`docs/PERFORMANCE_ENGINE.md`](docs/PERFORMANCE_ENGINE.md).
+
 Current versions and targets:
 
 | Part | Version | Target |
 | --- | --- | --- |
 | Mod | 0.2.0 | Minecraft 1.21.1, NeoForge 21.1.268, Java 21 |
 | Receiver | v2 (protocol version 2) | Windows 11 x64 (Go builds for any OS) |
-| `prism-offline` | 1.1.0 | Windows 11 builder/server; Linux x64 binary also builds |
-| LAN Render Kit (Android app) | 1.0.0 | Android 8.0+ (API 26+), package `org.lanrender.offlinekit` |
+| `prism-offline` | 1.2.0 | Windows 11 builder/server; Linux x64 binary also builds |
+| LAN Render Kit (Android app) | 1.1.0 | Android 8.0+ (API 26+), package `org.lanrender.offlinekit` |
 
 GitHub repository:
 `https://github.com/IeatThreadrippersForBreakfast86/lan-render-offload`
@@ -63,8 +69,9 @@ Prism and Minecraft run on the Lubuntu laptop. When that laptop has no
 internet, Prism cannot download its game files. The Android app **LAN Render
 Kit** does all internet downloads on a phone. It downloads Minecraft 1.21.1,
 LWJGL 3.3.3, NeoForge 21.1.268, the asset index and all asset objects, the
-Linux x64 Java 21 runtime, the LanRender mod and the data needed to build the
-patched NeoForge client files. It writes one kit ZIP.
+Linux x64 Java 21 runtime, the LanRender mod, the local performance engine
+mods and the data needed to build the patched NeoForge client files. It writes
+one kit ZIP.
 
 The kit contains the files for a Windows package server. The Windows 11 PC runs
 that server, which offers the package and an install script to the Lubuntu
@@ -102,6 +109,12 @@ offline.
 - Pack new chunk meshes directly into the compact 20-byte form at upload time in
   local mode. The temporary copy is dropped after GPU upload; no 32-byte CPU
   snapshot is kept, and cached chunk draws do not allocate a region key.
+- Ship a local performance engine for the A8: Sodium 0.8.15 replaces the
+  terrain renderer; Lithium, FerriteCore, ModernFix, ImmediatelyFast,
+  EntityCulling, MoreCulling, Cloth Config and Dynamic FPS reduce game-logic,
+  memory, immediate-draw and culling work. No video setting is lowered.
+- Detect Sodium or Embeddium at launch and turn off LanRender's own terrain and
+  offload hooks, because Sodium overwrites `renderSectionLayer`.
 
 ### Offline delivery capabilities
 
@@ -119,6 +132,10 @@ offline.
   internet by running five NeoForge processors with the bundled Java 21.
 - Create a ready Prism instance named **LAN Render 1.21.1** on the Lubuntu
   laptop with the mod and a `lanrender.json` config already in place.
+- Install the local performance engine (Sodium and support mods) for local play
+  and keep those jars inactive for the LAN offload profile.
+- Write tuned G1GC Java flags into `instance.cfg` without forcing a fixed heap
+  size.
 - Build the full package on the Windows 11 PC instead when that PC has
   internet.
 
@@ -177,8 +194,8 @@ finished chunk mesh from it and only draws it.
 
 ```
 Phone (internet)
-  LAN Render Kit downloads 4066 files from Prism meta, Mojang, NeoForge,
-  Adoptium and the APK assets
+  LAN Render Kit downloads 4075 files from Prism meta, Mojang, NeoForge,
+  Adoptium, Modrinth and the APK assets
       |
       |  writes lanrender-offline-kit.zip
       v
@@ -222,6 +239,9 @@ submission path used by most Minecraft rendering:
   - Before `ShaderInstance.clear()`, the mod sends the collected batch and
     draws the returned vertices.
   - At the end of the layer, the batch state is cleared.
+  - Sodium and Embeddium overwrite `renderSectionLayer`. The injectors use
+    `require = 0`, and `RemoteEngine` turns these hooks off when it detects
+    Sodium or Embeddium, so the external renderer draws terrain.
 - `VertexBuffer.draw`: cancels the stock draw when the following draw belongs
   to the queued batch.
 - `VertexBuffer.upload`: when offload is on, keeps a CPU snapshot of each
@@ -313,10 +333,12 @@ can be offloaded.
 
 - If `enabled` is false (`config/lanrender.json` or JVM property
   `lanrender.enabled`), the mod skips offload rules and never connects.
-  With the default `localOptimizations` and `localTerrainBatching` true, the
-  local terrain fast path renders supported terrain layers. With either toggle
-  false, Minecraft renders normally; no 32-byte CPU snapshots are kept in
-  local mode.
+  With the default `localOptimizations` and `localTerrainBatching` true and no
+  external terrain renderer, the local terrain fast path renders supported
+  terrain layers. When Sodium or Embeddium is installed, it draws terrain and
+  LanRender turns its own terrain and offload hooks off. With either toggle
+  false and no external renderer, Minecraft renders normally; no 32-byte CPU
+  snapshots are kept in local mode.
 - If `failOpen` is true and the receiver is unreachable or rejects a draw, the
   cancelled stock draws are replayed with the original shader and chunk offset.
   The mod retries the connection every `autoReconnectMs` (default 2000 ms); a
@@ -352,6 +374,9 @@ and `cutout_mipped` chunk terrain goes through `LocalTerrainRenderer`:
   `VertexBuffer` draw.
 - Vanilla chunk generation and meshing are unchanged. The mod only packs the
   finished mesh once on the render thread instead of copying a full snapshot.
+- When Sodium or Embeddium is installed, `RemoteEngine` disables this path and
+  the offload hooks. Sodium then owns terrain rendering; the hooks return
+  early and do no per-frame work.
 
 New config keys in `config/lanrender.json` (both default `true`):
 
@@ -369,6 +394,47 @@ On first use the log shows
 `Local terrain renderer active: 20-byte vertices, region multi-draw`.
 See [`docs/LOCAL_OPTIMIZATION.md`](docs/LOCAL_OPTIMIZATION.md) for the research
 notes and full design.
+
+### Local performance engine (offload off)
+
+The offline package includes a fixed local performance engine for the A8. The
+installer selects it in two ways:
+
+- `install-local.sh` uses it by default (kit ZIP path, no Windows PC).
+- `install-a8.sh --local-engine` uses it from the package server.
+
+It installs these pinned NeoForge 1.21.1 mods from Modrinth:
+
+| Mod | Version | Role |
+| --- | --- | --- |
+| Sodium | 0.8.15 | Terrain renderer replacement |
+| Lithium | 0.15.4 | Game logic (physics, mob AI, block ticking) |
+| FerriteCore | 7.0.3 | Lower memory use |
+| ModernFix | 5.28.0 | Faster launch, lower memory, fixes |
+| ImmediatelyFast | 1.6.15 | Immediate-mode draw batching |
+| EntityCulling | 1.12.3 | Skip unseen entities and block entities |
+| MoreCulling | 1.0.11 | Skip unseen block faces |
+| Cloth Config | 15.0.166 | Required by MoreCulling |
+| Dynamic FPS | 3.11.4 | Save work when the window is not focused |
+
+The jars are packed under `instance/minecraft/performance-mods/`. In local mode
+the installer copies them into `minecraft/mods/`, removes the temporary
+folder, writes `"enabled": false`, and leaves video settings unchanged. In
+LAN offload mode (`install-a8.sh` without `--local-engine`) the jars stay
+inactive because Sodium overwrites `renderSectionLayer` and conflicts with the
+LanRender chunk offload hook. The installer writes tuned G1GC flags to
+`instance.cfg` in both modes and does not force `-Xms`/`-Xmx`.
+
+LanRender detects Sodium or Embeddium through NeoForge `ModList` at launch and
+turns off its offload and local terrain hooks. `LevelRendererMixin` injectors
+use `require = 0` so the game still starts when Sodium overwrites that method.
+The mod logs `Sodium/Embeddium detected: the external renderer draws terrain;
+LanRender offload and local terrain hooks are off.` See
+[`docs/PERFORMANCE_ENGINE.md`](docs/PERFORMANCE_ENGINE.md) for sources,
+versions, JVM flags, quality notes and limits.
+
+Performance was **not** measured on an A8-6410. No frame rate is guaranteed;
+world, render distance, driver and memory set the result.
 
 ### Wire protocol
 
@@ -455,8 +521,9 @@ The app is written in Java with no AndroidX and no Gradle.
    of unique asset objects from its 3890 hashes.
 4. Add the Java 21 runtime (SHA-256) and the Mojang mappings file (SHA-1).
 5. Stream the ZIP: small kit files first, then `prism-pack.tar` stored without
-   deflate. The tar writer adds instance files, the asset index, the mod, then
-   downloads and adds assets, mappings, libraries and the runtime in batches.
+   deflate. The tar writer adds instance files, the asset index, the mod and the
+   nine local performance mods, then downloads and adds assets, mappings,
+   libraries and the runtime in batches.
 6. In the library batches, after downloading the NeoForge installer jar, it
    extracts `data/client.lzma` and adds it to the tar.
 
@@ -481,12 +548,15 @@ lanrender-offline/
   prism-pack.tar
 ```
 
-`prism-pack.tar` (4073 entries, about 0.96 GB):
+`prism-pack.tar` (4082 entries, about 1.00 GB):
 
 - `instance/mmc-pack.json` and three local patch files in
   `instance/patches/` for `net.minecraft`, `org.lwjgl3` and `net.neoforged`.
   Prism reads these local patches instead of the online meta server.
 - `instance/minecraft/mods/lanrender-0.2.0.jar`.
+- `instance/minecraft/performance-mods/` with nine pinned local performance
+  engine jars (Sodium, Lithium, FerriteCore, ModernFix, ImmediatelyFast,
+  EntityCulling, MoreCulling, Cloth Config and Dynamic FPS; about 6.2 MiB).
 - `assets/indexes/17.json` and 3890 objects under `assets/objects/`.
 - 174 library artifacts plus the Mojang mappings file under `libraries/`.
 - `jre/OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz`.
@@ -503,7 +573,7 @@ internet, with these differences:
 - It runs the official NeoForge installer headless once, merges every produced
   library file (patched client jars, mappings, caches) into the package, and
   still extracts `data/client.lzma` into the package.
-- The resulting `prism-pack.tar` has about 4080 entries. Because the seven
+- The resulting `prism-pack.tar` has about 4090 entries. Because the seven
   patched outputs are already present, the installer on the Lubuntu laptop
   skips the local processor step.
 - It downloads a Windows Java runtime as well when the host is Windows, for
@@ -563,9 +633,11 @@ server; options override them. Main behavior:
    It does not run `DOWNLOAD_MOJMAPS`; the mappings file is shipped in the
    package. All processor libraries are already in `libraries/`.
 7. Copy the instance files into `<Prism data>/instances/LanRender-1.21.1`,
-   write `instance.cfg` with the bundled `JavaPath`, and write
-   `minecraft/config/lanrender.json` with the receiver host, port 25570, token,
-   `failOpen: true` and the default tuning values.
+   write `instance.cfg` with the bundled `JavaPath` and tuned G1GC `JvmArgs`,
+   and write `minecraft/config/lanrender.json` with the receiver host, port
+   25570, token, `failOpen: true` and the default tuning values. With
+   `--local-engine`, also copy `performance-mods/*.jar` into `minecraft/mods/`
+   and set `enabled: false`.
 8. Remove the unpack folder and, unless `--keep-cache` is given, the tar.
 
 ### Why five local processors are enough
@@ -619,6 +691,17 @@ Not reproduced remotely:
 
 - **No in-game test yet.** Compilation and protocol tests do not prove every
   mixin applies or that the picture is correct.
+- **Sodium and LAN offload cannot run together.** Sodium 0.8.15 overwrites
+  `renderSectionLayer`, the method the LanRender offload hook uses. LanRender
+  detects Sodium or Embeddium at launch and turns off its offload and local
+  terrain hooks. The local performance engine is therefore for local mode
+  (`enabled=false`); the LAN offload profile keeps the performance jars
+  inactive.
+- **No frame-drop guarantee.** The local performance engine removes large CPU,
+  memory and driver costs without lowering video quality, but the A8-6410 has
+  four weak cores and a shared-memory GPU. World content, render distance,
+  temperature and the Mesa driver still set the result. No FPS was measured
+  on an A8.
 - **CPU meshes in RAM.** With `enabled=true`, every static `VertexBuffer`
   keeps a 32-byte CPU snapshot for offloading and reconnects. With
   `enabled=false`, local terrain mode keeps only a temporary 20-byte compact
@@ -668,65 +751,68 @@ Checked in the build environment (Lubuntu VM, no display):
 - The mod builds with Gradle 9.2.1 and Java 21. Its 14 JUnit tests pass: 6
   `TerrainVertexCodecTest` tests (32-to-20-byte packing, clamping, rejection,
   region wrapping and section-index layout), 5 protocol unit tests and 3 live
-  socket tests against the compiled Linux receiver.
+  socket tests against the compiled Linux receiver. The Sodium/Embeddium guard
+  and `require = 0` mixin changes compile; they were not run in Minecraft.
 - The receiver's 12 Go tests pass: projection, clipping, lighting, quad
   expansion, frame compression, request codecs, batch request and response
   codecs, mesh cache reuse, mesh revision replacement, AABB culling and compact
   output.
-- `prism-offline` 1.1.0 builds and its 6 Go tests pass: Maven mapping, safe
-  path join, rendered install script checks (including the five offline
-  processor steps and absence of `DOWNLOAD_MOJMAPS`), token/host validation,
-  ZIP entry extraction and tar path traversal rejection.
-- A full package build ran on the VM. All libraries and 3890 asset
-  objects were downloaded and checked, the official NeoForge installer ran
-  headless, and `prism-pack.tar` was created (about 1040 MiB). The served
-  `install-a8.sh` installed the package into a fake Prism data folder; 183
-  library files and 3891 asset files matched the reference build byte-for-byte,
-  and the installed Java runtime reported 21.0.13.1.
-- Starting ForgeWrapper from that installed layout with the bundled Java 21
-  runtime, installed libraries and dead HTTP/HTTPS proxies gave `Cache Hit!`
-  for all six NeoForge processors and started ModLauncher 11.0.5. It stopped
-  at `glfwInit failed` because the VM has no display.
-- The five offline NeoForge processor steps ran in about 14 s and produced
-  files byte-identical to the official installer, including both `.cache`
-  files. ForgeWrapper then gave six `Cache Hit!` lines and started ModLauncher
-  with dead proxies.
-- `android-app/build-apk.sh` built `release/lanrender-kit.apk` (4.7 MB,
-  debug-signed, signature verified).
-- The APK installed and ran on an Android 14 (API 34) x86_64 emulator. The
-  full flow worked: notification permission, system file picker saving
-  `lanrender-offline-kit.zip` in Downloads, foreground service downloading
-  4066 files (976 MiB) and writing a 1,038,845,373-byte ZIP in about 45 s, UI
-  showing "Kit ZIP saved.", and final notification posted. The ZIP passed
-  `unzip -t`; its `prism-pack.tar` had the same SHA-256 as a kit produced by the
-  same `KitBuilder` code on a desktop JVM (4073 tar entries: 175 libraries,
-  3890 asset objects, 5 instance files, Java runtime, mappings and
-  `data/client.lzma`).
-- After unzipping the desktop kit, the Linux build of `prism-offline serve`
-  served it. The Lubuntu laptop installer completed in 24 s on a fake Prism
-  folder: 183 library files and 3891 asset files matched the reference build,
-  and the instance files and `lanrender.json` were complete. Launching
-  ForgeWrapper from that installed layout with the A8 Java 21 runtime and dead
-  proxies gave `Cache Hit!` six times and started ModLauncher; it stopped at
-  `glfwInit failed` because there is no display.
+- `prism-offline` 1.2.0 builds and its 7 Go tests pass: Maven mapping, safe
+  path join, rendered install script checks (including `--local-engine`,
+  performance mods, JVM args, the five offline processor steps and absence of
+  `DOWNLOAD_MOJMAPS`), performance mod manifest validation, token/host
+  validation, ZIP entry extraction and tar path traversal rejection.
+- A full package build ran on the VM with the new engine stack. All libraries
+  and 3890 asset objects were downloaded and checked, the official NeoForge
+  installer ran headless, all 9 performance mods (6.2 MiB) downloaded with
+  matching SHA-1 hashes, and `prism-pack.tar` was created (4090 files, 1049
+  MiB). The tar contains `instance/minecraft/performance-mods/` with Sodium,
+  Lithium, FerriteCore, ModernFix, ImmediatelyFast, EntityCulling, MoreCulling,
+  Cloth Config and Dynamic FPS.
+- The real built package was installed into fake Prism folders with
+  `install-local.sh` in both modes. Local mode put 10 jars in `mods/` (LanRender
+  plus 9 performance mods), removed `performance-mods/`, wrote `enabled: false`
+  and the G1GC `JvmArgs`. Offload mode put only `lanrender-0.2.0.jar` in
+  `mods/`, kept the 9 perf jars inactive in `performance-mods/`, and wrote
+  `enabled: true` with the receiver host and token. The rendered
+  `install-a8.sh --local-engine` did the same local install from the served
+  package.
+- The old 1.0.0 APK installed and ran on an Android 14 (API 34) x86_64
+  emulator (full kit ZIP flow). The new `android-app/build-apk.sh` built
+  `release/lanrender-kit.apk` 1.1.0 (4.7 MB, debug-signed, v2/v3 signature
+  verified); the new APK embeds the performance-mod downloader and updated kit
+  README. It was not installed on the emulator or a phone.
+- The desktop `KitBuilderCli` completed a full kit run: it downloaded 4075
+  files (982 MiB), wrote a 1,042,127,388-byte ZIP in 13 s, and produced a
+  4082-entry `prism-pack.tar` containing the 9 performance mods with matching
+  hashes and the new LanRender jar. Installing that kit tar into a fake Prism
+  folder ran the five NeoForge processors and put the 10 local-mode jars in
+  `mods/`.
+- Earlier verification (unchanged components): ForgeWrapper gave `Cache Hit!`
+  for all six NeoForge processors and started ModLauncher with dead proxies;
+  the five offline processor steps took about 14 s and produced files
+  byte-identical to the official installer. The launch stopped at
+  `glfwInit failed` because the VM has no display.
 
 Not checked:
 
-- The mod was not launched inside Minecraft in this environment. Mixin
-  application, in-game rendering, local terrain fast-path GL calls and GLSL
-  shader, visuals and performance are unverified. Check `logs/latest.log` and
-  the screen on the real client.
+- The mod and the performance mods were not launched inside Minecraft in this
+  environment. Mixin application with Sodium, in-game rendering by Sodium,
+  the LanRender external-renderer guard, GLSL shader on the A8 driver, visuals,
+  and performance are unverified. Check `logs/latest.log` on the real client.
 - Prism Launcher was not installed or opened in this environment, and the
-  installer was not run on the real Lubuntu laptop. The package server and
-  install script ran on the Linux VM. `prism-offline.exe` and the Windows kit
+  installers were not run on the real Lubuntu laptop. The package server and
+  install scripts ran on the Linux VM. `prism-offline.exe` and the Windows kit
   files were cross-compiled for Windows but were not run on Windows.
 - The `.bat` files were not run on Windows; the package server was run as the
   Linux build of the same Go code.
-- The Android app was not run on a physical phone. The Cancel action and the
-  low-storage error path were not exercised.
+- The new APK was not installed on an emulator or a physical phone. The Cancel
+  action and the low-storage error path were not exercised.
 - The offline launch stopped at window creation on the VM, so Minecraft loading
-  after that point and in-game behavior with LanRender remain unverified.
-- No FPS or timing benchmark was run on an A8-6410 or on the receiver PC.
+  after that point and in-game behavior with LanRender or Sodium remain
+  unverified.
+- **No FPS or timing benchmark was run on an A8-6410 or on the receiver PC.**
+  No frame-drop or frame-rate result is claimed.
 
 ---
 
@@ -748,6 +834,7 @@ Not checked:
 │   └── tools/KitBuilderCli.java
 ├── docs/PROTOCOL.md           # TCP wire protocol version 2
 ├── docs/LOCAL_OPTIMIZATION.md # local terrain fast path research and design
+├── docs/PERFORMANCE_ENGINE.md # local performance engine (Sodium stack) research and design
 ├── mod/
 │   ├── build.gradle
 │   ├── settings.gradle
@@ -767,7 +854,7 @@ Not checked:
 │               ├── ProtocolTest.java
 │               └── ReceiverIntegrationTest.java
 ├── prism-offline/
-│   ├── build.go, download.go, jre.go, main.go, serve.go
+│   ├── build.go, download.go, jre.go, main.go, serve.go, performance_mods.go
 │   ├── main_test.go, main_helpers_test.go
 │   ├── install-a8.sh.tmpl
 │   ├── build.sh, build-windows.bat
@@ -786,8 +873,8 @@ Not checked:
 The local `release/` folder, build output, Gradle wrapper, debug keystore and
 downloaded packages are ignored by git. `release/` holds local deliverables
 such as `prism-offline.exe`, `prism-offline`, `lanrender-receiver.exe`,
-`lanrender-0.2.0.jar`, `lanrender-kit.apk`, batch scripts and copies of the
-docs.
+`lanrender-0.2.0.jar`, `lanrender-kit.apk`, `performance-mods/` downloads,
+batch scripts and copies of the docs.
 
 ---
 
@@ -799,6 +886,8 @@ docs.
   format and receiver processing rules.
 - [`docs/LOCAL_OPTIMIZATION.md`](docs/LOCAL_OPTIMIZATION.md) - research notes,
   local terrain fast path design, config keys and verification limits.
+- [`docs/PERFORMANCE_ENGINE.md`](docs/PERFORMANCE_ENGINE.md) - local performance
+  engine mod list, compatibility rules, JVM flags, quality notes and limits.
 - [`android-app/README.md`](android-app/README.md) - Android app source layout,
   build and limits.
 - `android-app/kit/README.txt` - short steps placed inside the kit ZIP.
