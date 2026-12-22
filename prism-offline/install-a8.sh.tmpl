@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Install the offline "LAN Render 1.21.1" Prism instance on the A8 PC.
 # The prism-offline server on the Windows laptop serves this script and the package.
-# Needs only bash, curl (or wget) and tar. No internet access on the A8 PC is needed.
+# Needs only bash, curl (or wget), tar and the bundled Java 21 runtime.
+# No internet access on the A8 PC is needed.
 set -euo pipefail
 
 DEFAULT_SERVER='__SERVER_URL__'
 DEFAULT_RECEIVER_HOST='__HOST__'
 DEFAULT_TOKEN='__TOKEN__'
+
+NEOFORM_VERSION='1.21.1-20240808.144430'
+NEO_VERSION='21.1.268'
 
 SERVER_URL="${LANRENDER_PRISM_SERVER:-$DEFAULT_SERVER}"
 RECEIVER_HOST="$DEFAULT_RECEIVER_HOST"
@@ -186,6 +190,132 @@ if [ ! -x "$JAVA" ]; then
 fi
 java_out="$("$JAVA" -version 2>&1)"
 echo "${java_out%%$'\n'*}"
+
+# The phone kit does not contain the patched client files, because the NeoForge
+# installer normally downloads one input (the Mojang mappings) while it builds
+# them. The mappings file is in the package. Build the other patched files here
+# with the bundled Java 21 and the libraries that are already on disk.
+LIB_DIR="$PRISM_DIR/libraries"
+CLIENT_DIR="$LIB_DIR/net/minecraft/client/$NEOFORM_VERSION"
+NEOFORM_DIR="$LIB_DIR/net/neoforged/neoform/$NEOFORM_VERSION"
+NEOFORGE_DIR="$LIB_DIR/net/neoforged/neoforge/$NEO_VERSION"
+PATCH_OUTPUTS=(
+  "$CLIENT_DIR/client-$NEOFORM_VERSION-mappings.txt"
+  "$CLIENT_DIR/client-$NEOFORM_VERSION-slim.jar"
+  "$CLIENT_DIR/client-$NEOFORM_VERSION-extra.jar"
+  "$CLIENT_DIR/client-$NEOFORM_VERSION-srg.jar"
+  "$NEOFORM_DIR/neoform-$NEOFORM_VERSION-mappings.txt"
+  "$NEOFORM_DIR/neoform-$NEOFORM_VERSION-mappings-merged.txt"
+  "$NEOFORGE_DIR/neoforge-$NEO_VERSION-client.jar"
+)
+need_patch=0
+for f in "${PATCH_OUTPUTS[@]}"; do
+  if [ ! -s "$f" ]; then
+    need_patch=1
+    break
+  fi
+done
+
+if [ "$need_patch" -eq 1 ]; then
+  echo "Preparing the NeoForge patched client files locally (no internet needed) ..."
+  LZMA="$UNPACK/data/client.lzma"
+  if [ ! -s "$LZMA" ]; then
+    echo "Package is missing data/client.lzma. Build the kit again with the Android app." >&2
+    exit 1
+  fi
+  for f in \
+    "$CLIENT_DIR/client-$NEOFORM_VERSION-mappings.txt" \
+    "$LIB_DIR/net/neoforged/neoform/$NEOFORM_VERSION/neoform-$NEOFORM_VERSION.zip" \
+    "$LIB_DIR/com/mojang/minecraft/1.21.1/minecraft-1.21.1-client.jar" \
+    "$LIB_DIR/net/neoforged/installertools/installertools/2.1.2/installertools-2.1.2.jar" \
+    "$LIB_DIR/net/neoforged/installertools/jarsplitter/2.1.2/jarsplitter-2.1.2.jar" \
+    "$LIB_DIR/net/neoforged/AutoRenamingTool/2.0.3/AutoRenamingTool-2.0.3-all.jar" \
+    "$LIB_DIR/net/neoforged/installertools/binarypatcher/2.1.2/binarypatcher-2.1.2-fatjar.jar"; do
+    if [ ! -s "$f" ]; then
+      echo "Package is missing a file needed to build the NeoForge client: $f" >&2
+      exit 1
+    fi
+  done
+
+  CP_INSTALLERTOOLS="$LIB_DIR/net/neoforged/installertools/installertools/2.1.2/installertools-2.1.2.jar"
+  CP_INSTALLERTOOLS="$CP_INSTALLERTOOLS:$LIB_DIR/net/neoforged/srgutils/1.0.0/srgutils-1.0.0.jar"
+  CP_INSTALLERTOOLS="$CP_INSTALLERTOOLS:$LIB_DIR/net/md-5/SpecialSource/1.11.0/SpecialSource-1.11.0.jar"
+  CP_INSTALLERTOOLS="$CP_INSTALLERTOOLS:$LIB_DIR/net/sf/jopt-simple/jopt-simple/5.0.4/jopt-simple-5.0.4.jar"
+  CP_INSTALLERTOOLS="$CP_INSTALLERTOOLS:$LIB_DIR/com/google/code/gson/gson/2.8.9/gson-2.8.9.jar"
+  CP_INSTALLERTOOLS="$CP_INSTALLERTOOLS:$LIB_DIR/de/siegmar/fastcsv/2.0.0/fastcsv-2.0.0.jar"
+  CP_INSTALLERTOOLS="$CP_INSTALLERTOOLS:$LIB_DIR/org/ow2/asm/asm-commons/9.3/asm-commons-9.3.jar"
+  CP_INSTALLERTOOLS="$CP_INSTALLERTOOLS:$LIB_DIR/net/neoforged/installertools/cli-utils/2.1.2/cli-utils-2.1.2.jar"
+  CP_INSTALLERTOOLS="$CP_INSTALLERTOOLS:$LIB_DIR/com/google/guava/guava/20.0/guava-20.0.jar"
+  CP_INSTALLERTOOLS="$CP_INSTALLERTOOLS:$LIB_DIR/com/opencsv/opencsv/4.4/opencsv-4.4.jar"
+  CP_INSTALLERTOOLS="$CP_INSTALLERTOOLS:$LIB_DIR/org/ow2/asm/asm-analysis/9.3/asm-analysis-9.3.jar"
+  CP_INSTALLERTOOLS="$CP_INSTALLERTOOLS:$LIB_DIR/org/ow2/asm/asm-tree/9.3/asm-tree-9.3.jar"
+  CP_INSTALLERTOOLS="$CP_INSTALLERTOOLS:$LIB_DIR/org/ow2/asm/asm/9.3/asm-9.3.jar"
+  CP_INSTALLERTOOLS="$CP_INSTALLERTOOLS:$LIB_DIR/org/apache/commons/commons-text/1.3/commons-text-1.3.jar"
+  CP_INSTALLERTOOLS="$CP_INSTALLERTOOLS:$LIB_DIR/org/apache/commons/commons-lang3/3.8.1/commons-lang3-3.8.1.jar"
+  CP_INSTALLERTOOLS="$CP_INSTALLERTOOLS:$LIB_DIR/commons-beanutils/commons-beanutils/1.9.3/commons-beanutils-1.9.3.jar"
+  CP_INSTALLERTOOLS="$CP_INSTALLERTOOLS:$LIB_DIR/org/apache/commons/commons-collections4/4.2/commons-collections4-4.2.jar"
+  CP_INSTALLERTOOLS="$CP_INSTALLERTOOLS:$LIB_DIR/commons-logging/commons-logging/1.2/commons-logging-1.2.jar"
+  CP_INSTALLERTOOLS="$CP_INSTALLERTOOLS:$LIB_DIR/commons-collections/commons-collections/3.2.2/commons-collections-3.2.2.jar"
+  CP_JARSPLITTER="$LIB_DIR/net/neoforged/installertools/jarsplitter/2.1.2/jarsplitter-2.1.2.jar"
+  CP_JARSPLITTER="$CP_JARSPLITTER:$LIB_DIR/net/sf/jopt-simple/jopt-simple/5.0.4/jopt-simple-5.0.4.jar"
+  CP_JARSPLITTER="$CP_JARSPLITTER:$LIB_DIR/net/neoforged/srgutils/1.0.0/srgutils-1.0.0.jar"
+  CP_JARSPLITTER="$CP_JARSPLITTER:$LIB_DIR/net/neoforged/installertools/cli-utils/2.1.2/cli-utils-2.1.2.jar"
+  CP_ART="$LIB_DIR/net/neoforged/AutoRenamingTool/2.0.3/AutoRenamingTool-2.0.3-all.jar"
+  CP_BINARYPATCHER="$LIB_DIR/net/neoforged/installertools/binarypatcher/2.1.2/binarypatcher-2.1.2-fatjar.jar"
+
+  PROC_LOG="$CACHE_DIR/neoforge-processor.log"
+  : > "$PROC_LOG"
+  run_proc() {
+    local label="$1"
+    shift
+    echo "  - $label"
+    if ! "$@" >>"$PROC_LOG" 2>&1; then
+      echo "Error: $label failed." >&2
+      tail -n 25 "$PROC_LOG" >&2 || true
+      exit 1
+    fi
+  }
+
+  run_proc "extract NeoForm mappings" \
+    "$JAVA" -Xmx1g -cp "$CP_INSTALLERTOOLS" net.neoforged.installertools.ConsoleTool \
+    --task MCP_DATA \
+    --input "$NEOFORM_DIR/neoform-$NEOFORM_VERSION.zip" \
+    --output "$NEOFORM_DIR/neoform-$NEOFORM_VERSION-mappings.txt" \
+    --key mappings
+  run_proc "merge mappings" \
+    "$JAVA" -Xmx1g -cp "$CP_INSTALLERTOOLS" net.neoforged.installertools.ConsoleTool \
+    --task MERGE_MAPPING \
+    --left "$NEOFORM_DIR/neoform-$NEOFORM_VERSION-mappings.txt" \
+    --right "$CLIENT_DIR/client-$NEOFORM_VERSION-mappings.txt" \
+    --output "$NEOFORM_DIR/neoform-$NEOFORM_VERSION-mappings-merged.txt" \
+    --classes --fields --methods --reverse-right
+  run_proc "split Minecraft client jar" \
+    "$JAVA" -Xmx1g -cp "$CP_JARSPLITTER" net.neoforged.jarsplitter.ConsoleTool \
+    --input "$LIB_DIR/com/mojang/minecraft/1.21.1/minecraft-1.21.1-client.jar" \
+    --slim "$CLIENT_DIR/client-$NEOFORM_VERSION-slim.jar" \
+    --extra "$CLIENT_DIR/client-$NEOFORM_VERSION-extra.jar" \
+    --srg "$NEOFORM_DIR/neoform-$NEOFORM_VERSION-mappings-merged.txt"
+  run_proc "rename Minecraft classes" \
+    "$JAVA" -Xmx1g -cp "$CP_ART" net.neoforged.art.Main \
+    --input "$CLIENT_DIR/client-$NEOFORM_VERSION-slim.jar" \
+    --output "$CLIENT_DIR/client-$NEOFORM_VERSION-srg.jar" \
+    --names "$NEOFORM_DIR/neoform-$NEOFORM_VERSION-mappings-merged.txt" \
+    --ann-fix --ids-fix --src-fix --record-fix
+  run_proc "patch Minecraft classes" \
+    "$JAVA" -Xmx1g -cp "$CP_BINARYPATCHER" net.neoforged.binarypatcher.ConsoleTool \
+    --clean "$CLIENT_DIR/client-$NEOFORM_VERSION-srg.jar" \
+    --output "$NEOFORGE_DIR/neoforge-$NEO_VERSION-client.jar" \
+    --apply "$LZMA"
+
+  for f in "${PATCH_OUTPUTS[@]}"; do
+    if [ ! -s "$f" ]; then
+      echo "NeoForge client file was not created: $f" >&2
+      exit 1
+    fi
+  done
+  rm -f "$PROC_LOG"
+  echo "NeoForge client files are ready."
+fi
 
 INST="$PRISM_DIR/instances/LanRender-1.21.1"
 if [ -d "$INST" ]; then
