@@ -96,6 +96,12 @@ offline.
 - Keep playing with normal local Minecraft rendering when the receiver is
   missing or a draw fails (`failOpen`).
 - Act as a fully local mod with no connection attempts when `enabled` is false.
+- In local mode, draw `solid`, `cutout` and `cutout_mipped` terrain with
+  20-byte compact vertices, 8 x 4 x 8 section region pages, one shared quad
+  index buffer and one multi-draw call per region page.
+- Pack new chunk meshes directly into the compact 20-byte form at upload time in
+  local mode. The temporary copy is dropped after GPU upload; no 32-byte CPU
+  snapshot is kept, and cached chunk draws do not allocate a region key.
 
 ### Offline delivery capabilities
 
@@ -137,7 +143,7 @@ offline.
 
 | Part | Where it runs | Role |
 | --- | --- | --- |
-| `mod/` | Lubuntu laptop (A8), inside Minecraft 1.21.1 NeoForge | Collects Minecraft draw calls, sends requests to the receiver, uploads and draws the returned chunk meshes, replays local draws on failure |
+| `mod/` | Lubuntu laptop (A8), inside Minecraft 1.21.1 NeoForge | Collects Minecraft draw calls, sends requests to the receiver, uploads and draws the returned chunk meshes, draws compact terrain locally when offload is off, replays local draws on failure |
 | `receiver/` | Windows 11 PC (receiver PC) | Receives draw requests, caches meshes, does all render calculations, returns finished vertex buffers to the Lubuntu laptop |
 | `prism-offline/` | Windows 11 PC | Builds the offline Prism package when that PC has internet; serves the package and install script to the Lubuntu laptop over LAN with no internet |
 | `android-app/` | Phone (Android 8+) | Downloads all game files over the internet and writes the offline kit ZIP for the Windows 11 PC to serve |
@@ -209,7 +215,8 @@ submission path used by most Minecraft rendering:
 
 - `LevelRenderer.renderSectionLayer`
   - At the start of a terrain layer, the mod pushes the render type and starts
-    a chunk batch.
+    a chunk batch. It also starts the local compact terrain layer, which
+    flushes supported layers through region pages when offload is off.
   - A redirect on each chunk `VertexBuffer.bind()` call gives the mod a chance
     to queue the chunk and skip the stock VAO bind.
   - Before `ShaderInstance.clear()`, the mod sends the collected batch and
@@ -217,15 +224,19 @@ submission path used by most Minecraft rendering:
   - At the end of the layer, the batch state is cleared.
 - `VertexBuffer.draw`: cancels the stock draw when the following draw belongs
   to the queued batch.
-- `VertexBuffer.upload`: keeps a CPU snapshot of each static mesh (position,
-  color, UV0, lightmap UV2 and index data), assigns a stable mesh id and
-  increments the mesh revision. Snapshot work is skipped while a `RenderType`
-  is active because those uploads belong to immediate draws.
+- `VertexBuffer.upload`: when offload is on, keeps a CPU snapshot of each
+  static mesh (position, color, UV0, lightmap UV2 and index data), assigns a
+  stable mesh id and increments the mesh revision. When offload is off and
+  local terrain is on, it packs the BLOCK mesh directly into a 20-byte compact
+  array and drops that array after the chunk is uploaded to a GPU page; no full
+  snapshot is kept. Snapshot work is skipped while a `RenderType` is active
+  because those uploads belong to immediate draws.
 - `BufferUploader.draw` and `BufferUploader.drawWithShader`: large immediate
   draws go to the receiver; small draws stay local.
 - `RenderType`, `CompositeState`, `TextureStateShard`: duck-interface mixins
   read the layer texture so textured draws keep their original texture.
-- `RenderSystem._setShaderTexture`: tracks the texture of simple direct draws.
+- `RenderSystem._setShaderTexture`: tracks the texture of simple direct draws
+  when offload is on; the hook skips its work when offload is off.
 
 ### Chunk batches and mesh cache
 
@@ -302,8 +313,10 @@ can be offloaded.
 
 - If `enabled` is false (`config/lanrender.json` or JVM property
   `lanrender.enabled`), the mod skips offload rules and never connects.
-  Minecraft renders normally. Static meshes are still copied to CPU memory by
-  the upload hook.
+  With the default `localOptimizations` and `localTerrainBatching` true, the
+  local terrain fast path renders supported terrain layers. With either toggle
+  false, Minecraft renders normally; no 32-byte CPU snapshots are kept in
+  local mode.
 - If `failOpen` is true and the receiver is unreachable or rejects a draw, the
   cancelled stock draws are replayed with the original shader and chunk offset.
   The mod retries the connection every `autoReconnectMs` (default 2000 ms); a
@@ -313,6 +326,49 @@ can be offloaded.
   chunks are replayed locally.
 - If fast drawing itself throws an error, the batch is replayed locally and the
   error is logged (rate-limited to one log line per 10 seconds).
+
+### Local terrain fast path (offload off)
+
+When `enabled` is false and `localOptimizations` and `localTerrainBatching` are
+true (the defaults), the mod does not contact the receiver. `solid`, `cutout`
+and `cutout_mipped` chunk terrain goes through `LocalTerrainRenderer`:
+
+- Chunk meshes are packed from vanilla 32-byte BLOCK vertices into 20-byte
+  vertices (37.5% smaller) in one pass at upload time. The packed array is
+  released after it is copied to a GPU page.
+- Sections are grouped into 8 x 4 x 8 section regions (128 x 64 x 128 blocks).
+  Regions use shared GPU pages (8192 vertices = 160 KiB normal pages, and
+  right-sized pages for larger chunks) with a free-range allocator.
+- Every page uses one shared quad index buffer and draws all its visible chunks
+  with one `glMultiDrawElementsBaseVertex` call and a local GLSL 150 shader
+  that matches vanilla matrices, lightmap, fog, colour modulation and alpha
+  cutoffs.
+- Cached chunk draws do not allocate a `RegionKey`. The per-layer translucent
+  string check is cached, and the render-type stack no longer allocates an
+  `Optional` per layer.
+- Translucent and other unsupported layers keep the stock Minecraft draw. If a
+  mesh is not a supported QUADS layout, has out-of-range geometry, page
+  allocation fails, or the shader/draw fails, those chunks replay the stock
+  `VertexBuffer` draw.
+- Vanilla chunk generation and meshing are unchanged. The mod only packs the
+  finished mesh once on the render thread instead of copying a full snapshot.
+
+New config keys in `config/lanrender.json` (both default `true`):
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `localOptimizations` | `true` | Master switch for the local fast path when `enabled` is false. |
+| `localTerrainBatching` | `true` | Compact 20-byte region-batched terrain renderer for `solid`, `cutout` and `cutout_mipped` layers. Needs `localOptimizations=true`. |
+
+Set either key to `false` to return to pure stock local rendering. Restart the
+game after a change. A new version of `lanrender-0.2.0.jar` can replace the
+old jar in the Prism instance `minecraft/mods` folder (Flatpak:
+`~/.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher/instances/LanRender-1.21.1/minecraft/mods/`).
+The file name is unchanged; delete or overwrite the old jar and restart Prism.
+On first use the log shows
+`Local terrain renderer active: 20-byte vertices, region multi-draw`.
+See [`docs/LOCAL_OPTIMIZATION.md`](docs/LOCAL_OPTIMIZATION.md) for the research
+notes and full design.
 
 ### Wire protocol
 
@@ -563,10 +619,12 @@ Not reproduced remotely:
 
 - **No in-game test yet.** Compilation and protocol tests do not prove every
   mixin applies or that the picture is correct.
-- **CPU meshes in RAM.** Every static `VertexBuffer` keeps a CPU snapshot for
-  offloading and reconnects. This uses roughly the vertex and index byte size
-  of each visible chunk layer. Lower render distance reduces it. Even with
-  `enabled=false`, the upload hook still copies meshes.
+- **CPU meshes in RAM.** With `enabled=true`, every static `VertexBuffer`
+  keeps a 32-byte CPU snapshot for offloading and reconnects. With
+  `enabled=false`, local terrain mode keeps only a temporary 20-byte compact
+  copy until it is uploaded to a GPU page, and GPU pages hold 20-byte vertices;
+  unsupported chunks keep no copy. Lower render distance still reduces memory
+  use.
 - **Synchronous LAN traffic.** Each chunk layer batch waits for one TCP round
   trip per frame. On a slow or busy link this can be slower than local drawing.
   A moving camera needs new clipped vertices every frame; link bandwidth and
@@ -607,9 +665,10 @@ Not reproduced remotely:
 
 Checked in the build environment (Lubuntu VM, no display):
 
-- The mod builds with Gradle 9.2.1 and Java 21. Its 8 JUnit tests pass: 5
-  protocol unit tests and 3 live socket tests against the compiled Linux
-  receiver.
+- The mod builds with Gradle 9.2.1 and Java 21. Its 14 JUnit tests pass: 6
+  `TerrainVertexCodecTest` tests (32-to-20-byte packing, clamping, rejection,
+  region wrapping and section-index layout), 5 protocol unit tests and 3 live
+  socket tests against the compiled Linux receiver.
 - The receiver's 12 Go tests pass: projection, clipping, lighting, quad
   expansion, frame compression, request codecs, batch request and response
   codecs, mesh cache reuse, mesh revision replacement, AABB culling and compact
@@ -654,8 +713,9 @@ Checked in the build environment (Lubuntu VM, no display):
 Not checked:
 
 - The mod was not launched inside Minecraft in this environment. Mixin
-  application, in-game rendering, fast-path GL calls, visuals and performance
-  are unverified. Check `logs/latest.log` and the screen on the real client.
+  application, in-game rendering, local terrain fast-path GL calls and GLSL
+  shader, visuals and performance are unverified. Check `logs/latest.log` and
+  the screen on the real client.
 - Prism Launcher was not installed or opened in this environment, and the
   installer was not run on the real Lubuntu laptop. The package server and
   install script ran on the Linux VM. `prism-offline.exe` and the Windows kit
@@ -687,21 +747,25 @@ Not checked:
 │   │   └── MainActivity.java  # UI
 │   └── tools/KitBuilderCli.java
 ├── docs/PROTOCOL.md           # TCP wire protocol version 2
+├── docs/LOCAL_OPTIMIZATION.md # local terrain fast path research and design
 ├── mod/
 │   ├── build.gradle
 │   ├── settings.gradle
 │   └── src/
 │       ├── main/java/dev/lanrender/
 │       │   ├── LanRenderConfig.java, LanRenderMod.java
-│       │   ├── client/        # RemoteRenderer, FastVertexRenderer, MeshSnapshot, ...
+│       │   ├── client/        # RemoteRenderer, FastVertexRenderer, MeshSnapshot,
+│       │   │                  # LocalTerrainRenderer, LocalTerrainMesh, codecs, ...
 │       │   ├── mixin/         # LevelRenderer, VertexBuffer, BufferUploader, ...
 │       │   ├── net/           # RemoteEngine, ReceiverClient
 │       │   └── protocol/      # Protocol, Frames
 │       ├── main/resources/lanrender.mixins.json
 │       ├── main/templates/META-INF/neoforge.mods.toml
-│       └── test/java/dev/lanrender/protocol/
-│           ├── ProtocolTest.java
-│           └── ReceiverIntegrationTest.java
+│       └── test/java/dev/lanrender/
+│           ├── client/TerrainVertexCodecTest.java
+│           └── protocol/
+│               ├── ProtocolTest.java
+│               └── ReceiverIntegrationTest.java
 ├── prism-offline/
 │   ├── build.go, download.go, jre.go, main.go, serve.go
 │   ├── main_test.go, main_helpers_test.go
@@ -733,6 +797,8 @@ docs.
   steps for every flow.
 - [`docs/PROTOCOL.md`](docs/PROTOCOL.md) - complete protocol version 2 wire
   format and receiver processing rules.
+- [`docs/LOCAL_OPTIMIZATION.md`](docs/LOCAL_OPTIMIZATION.md) - research notes,
+  local terrain fast path design, config keys and verification limits.
 - [`android-app/README.md`](android-app/README.md) - Android app source layout,
   build and limits.
 - `android-app/kit/README.txt` - short steps placed inside the kit ZIP.
