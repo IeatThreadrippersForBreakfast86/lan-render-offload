@@ -765,7 +765,9 @@ public final class NextTerrainRenderer {
         }
         matrixScratch.clear();
         matrix.get(matrixScratch);
-        matrixScratch.flip();
+        // JOML's get(FloatBuffer) does not advance the position, so a flip()
+        // here would set the limit to 0 and upload no matrix data.
+        matrixScratch.position(0).limit(16);
         GL20.glUniformMatrix4fv(location, false, matrixScratch);
     }
 
