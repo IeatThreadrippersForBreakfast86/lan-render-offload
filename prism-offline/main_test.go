@@ -71,6 +71,43 @@ func TestRenderInstallScript(t *testing.T) {
 	if strings.Contains(out, "--task DOWNLOAD_MOJMAPS") {
 		t.Error("install script must not run DOWNLOAD_MOJMAPS (it needs internet)")
 	}
+	for _, want := range []string{"--local-engine", "performance-mods", "JvmArgs=", "\"localTerrainBatching\": true"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("install script is missing %q", want)
+		}
+	}
+}
+
+func TestPerformanceMods(t *testing.T) {
+	if len(performanceMods) != 9 {
+		t.Fatalf("performanceMods has %d entries, want 9", len(performanceMods))
+	}
+	if err := validatePerformanceMods(performanceMods); err != nil {
+		t.Fatalf("validatePerformanceMods: %v", err)
+	}
+	hasSodium := false
+	for _, spec := range performanceMods {
+		if !strings.HasPrefix(spec.URL, "https://cdn.modrinth.com/") {
+			t.Errorf("%s does not use an HTTPS Modrinth CDN URL", spec.Path)
+		}
+		if !strings.HasPrefix(spec.Path, "instance/minecraft/performance-mods/") || !strings.HasSuffix(spec.Path, ".jar") {
+			t.Errorf("bad performance mod path %q", spec.Path)
+		}
+		if strings.Contains(spec.Path, "..") {
+			t.Errorf("unsafe performance mod path %q", spec.Path)
+		}
+		if strings.Contains(spec.Path, "sodium-") {
+			hasSodium = true
+		}
+	}
+	if !hasSodium {
+		t.Error("performance engine must include Sodium")
+	}
+	bad := append([]fileSpec(nil), performanceMods...)
+	bad[0].SHA1 = "short"
+	if err := validatePerformanceMods(bad); err == nil {
+		t.Error("validatePerformanceMods accepted a bad SHA-1")
+	}
 }
 
 func TestTokenAndHostPatterns(t *testing.T) {
