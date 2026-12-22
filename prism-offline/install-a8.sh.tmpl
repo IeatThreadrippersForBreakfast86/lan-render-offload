@@ -18,6 +18,7 @@ TOKEN="${LANRENDER_TOKEN:-$DEFAULT_TOKEN}"
 PRISM_DIR="${PRISM_DIR:-}"
 REPLACE_INSTANCE=0
 KEEP_CACHE=0
+ENABLE_OFFLOAD=1
 
 usage() {
   cat <<EOF
@@ -29,6 +30,8 @@ Usage: bash install-a8.sh [options]
   --host HOST         Receiver PC IPv4 address or name (default: $DEFAULT_RECEIVER_HOST)
   --token TOKEN       Receiver token (default: $TOKEN or LANRENDER_TOKEN)
   --prism-dir DIR     Prism data folder (default: auto-detect)
+  --local-engine      Install the local performance engine (Sodium and support
+                      mods) and set enabled=false. No receiver is used.
   --replace-instance  Delete an existing LanRender-1.21.1 instance and reinstall it
   --keep-cache        Keep the downloaded package in ~/.cache/lanrender-prism
   -h, --help          Show this help
@@ -55,6 +58,8 @@ while [ "$#" -gt 0 ]; do
       REPLACE_INSTANCE=1; shift ;;
     --keep-cache)
       KEEP_CACHE=1; shift ;;
+    --local-engine)
+      ENABLE_OFFLOAD=0; shift ;;
     -h|--help)
       usage; exit 0 ;;
     *)
@@ -269,7 +274,7 @@ if [ "$need_patch" -eq 1 ]; then
     local label="$1"
     shift
     echo "  - $label"
-    if ! "$@" >>"$PROC_LOG" 2>&1; then
+    if ! "$@" >> "$PROC_LOG" 2>&1; then
       echo "Error: $label failed." >&2
       tail -n 25 "$PROC_LOG" >&2 || true
       exit 1
@@ -325,9 +330,20 @@ fi
 mkdir -p "$INST" "$PRISM_DIR/instances"
 cp -a "$UNPACK/instance/." "$INST/"
 mkdir -p "$INST/minecraft/config"
+ENABLED=true
+PERF_DIR="$INST/minecraft/performance-mods"
+if [ "$ENABLE_OFFLOAD" -ne 1 ]; then
+  ENABLED=false
+  if [ -d "$PERF_DIR" ] && compgen -G "$PERF_DIR/*.jar" >/dev/null; then
+    cp "$PERF_DIR"/*.jar "$INST/minecraft/mods/"
+    rm -rf "$PERF_DIR"
+  else
+    echo "Warning: package has no performance mods; the local performance engine is not installed." >&2
+  fi
+fi
 cat > "$INST/minecraft/config/lanrender.json" <<EOF
 {
-  "enabled": true,
+  "enabled": $ENABLED,
   "receiverHost": "$RECEIVER_HOST",
   "receiverPort": 25570,
   "token": "$TOKEN",
@@ -337,7 +353,9 @@ cat > "$INST/minecraft/config/lanrender.json" <<EOF
   "autoReconnectMs": 2000,
   "compression": true,
   "responseCompression": true,
-  "immediateMinVertices": 4096
+  "immediateMinVertices": 4096,
+  "localOptimizations": true,
+  "localTerrainBatching": true
 }
 EOF
 cat > "$INST/instance.cfg" <<EOF
@@ -349,7 +367,8 @@ iconKey=default
 AutomaticJava=false
 OverrideJavaLocation=true
 JavaPath=$JAVA
-OverrideJavaArgs=false
+OverrideJavaArgs=true
+JvmArgs=-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=100 -XX:+UnlockExperimentalVMOptions -XX:G1NewSizePercent=30 -XX:G1MaxNewSizePercent=40 -XX:G1HeapRegionSize=8M -XX:G1ReservePercent=15 -XX:InitiatingHeapOccupancyPercent=20 -XX:+DisableExplicitGC
 OverrideMemory=false
 OverrideConsole=false
 OverrideWindow=false
@@ -370,10 +389,19 @@ echo "Done. The offline instance is installed."
 echo
 echo "Next steps:"
 echo "  1. Start Prism Launcher. Close it first if it was open."
-echo "  2. On the Windows 11 PC, start the render receiver with run-receiver.bat (token: $TOKEN)."
+if [ "$ENABLE_OFFLOAD" -eq 1 ]; then
+  echo "  2. On the Windows 11 PC, start the render receiver with run-receiver.bat (token: $TOKEN)."
+else
+  echo "  2. Local performance engine is on (Sodium and support mods). No receiver is needed."
+  echo "     LAN offload is off (enabled=false)."
+fi
 echo "  3. Select \"LAN Render 1.21.1\" in Prism, then open Launch and click Launch Offline."
 echo "  4. Open a single-player world."
 echo
 echo "Game folder: $INST/minecraft"
 echo "Java:        $JAVA"
-echo "Receiver:    $RECEIVER_HOST port 25570, token $TOKEN"
+if [ "$ENABLE_OFFLOAD" -eq 1 ]; then
+  echo "Receiver:    $RECEIVER_HOST port 25570, token $TOKEN"
+else
+  echo "Engine:      local performance engine (Sodium + support mods)"
+fi
