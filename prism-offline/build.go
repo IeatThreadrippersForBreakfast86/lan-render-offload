@@ -398,6 +398,7 @@ func buildPackage(ctx context.Context, opts buildOptions) (string, error) {
 	// jars and mappings that ForgeWrapper would otherwise try to build (and
 	// partly download) on the first launch. With these files present, the
 	// first launch on the offline A8 PC needs no network access.
+
 	installerJar := filepath.Join(stageDir, filepath.FromSlash(installerPath))
 	installerTarget := filepath.Join(workDir, "neoforge-client")
 	if err := os.RemoveAll(installerTarget); err != nil {
@@ -512,7 +513,18 @@ func buildPackage(ctx context.Context, opts buildOptions) (string, error) {
 	if err := copyFile(opts.ModJar, filepath.Join(modsDir, modJarName)); err != nil {
 		return "", fmt.Errorf("copy mod jar: %w", err)
 	}
-	logStep("Prepared the Prism instance files (Minecraft %s, LWJGL %s, NeoForge %s, LanRender %s).", mcVersion, lwjglVersion, neoVersion, modVersion)
+	// Fixed local performance engine for the A8. The jars go into a separate
+	// folder in the package and the installer copies them into mods/ only for
+	// local mode; Sodium owns terrain rendering and would conflict with the
+	// LAN offload chunk hook.
+	if err := validatePerformanceMods(performanceMods); err != nil {
+		return "", err
+	}
+	logStep("Downloading %d local performance engine mods (Sodium, Lithium, FerriteCore, ModernFix, ImmediatelyFast, EntityCulling, MoreCulling, Cloth Config, Dynamic FPS)...", len(performanceMods))
+	if err := downloadAll(ctx, stageDir, performanceMods, opts.Jobs, "performance mods"); err != nil {
+		return "", err
+	}
+	logStep("Prepared the Prism instance files (Minecraft %s, LWJGL %s, NeoForge %s, LanRender %s and %d performance mods).", mcVersion, lwjglVersion, neoVersion, modVersion, len(performanceMods))
 
 	logStep("Packing %s ...", tarPath)
 	fileCount, err := createTar(stageDir, tarPath)

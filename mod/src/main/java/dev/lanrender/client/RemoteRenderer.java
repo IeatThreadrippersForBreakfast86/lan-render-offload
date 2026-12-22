@@ -52,16 +52,22 @@ public final class RemoteRenderer {
     }
 
     public static void pushRenderType(@Nullable RenderType type) {
+        if (!RemoteEngine.get().isEnabled()) {
+            return;
+        }
         RENDER_TYPES.get().push(type);
     }
 
     public static void popRenderType() {
+        if (!RemoteEngine.get().isEnabled()) {
+            return;
+        }
         RENDER_TYPES.get().pop();
     }
 
     @Nullable
     public static RenderType currentRenderType() {
-        return RENDER_TYPES.get().peek();
+        return RemoteEngine.get().isEnabled() ? RENDER_TYPES.get().peek() : null;
     }
 
     public static void trackTexture(@Nullable ResourceLocation location) {
