@@ -15,13 +15,9 @@ import org.joml.Matrix4f;
 
 import javax.annotation.Nullable;
 import java.nio.FloatBuffer;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Deque;
-import java.util.List;
 import java.util.Locale;
-import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -37,7 +33,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * avoid network round-trip stalls on a slow CPU.</p>
  */
 public final class RemoteRenderer {
-    private static final ThreadLocal<Deque<Optional<RenderType>>> RENDER_TYPES = ThreadLocal.withInitial(ArrayDeque::new);
+    private static final ThreadLocal<RenderTypeStack> RENDER_TYPES = ThreadLocal.withInitial(RenderTypeStack::new);
     private static final ThreadLocal<Boolean> BYPASS = ThreadLocal.withInitial(() -> Boolean.FALSE);
     private static final ThreadLocal<ChunkBatch> CHUNK_BATCH = ThreadLocal.withInitial(ChunkBatch::new);
     /** Buffer whose next draw() call must be cancelled; set by the bind redirect. */
@@ -56,20 +52,16 @@ public final class RemoteRenderer {
     }
 
     public static void pushRenderType(@Nullable RenderType type) {
-        RENDER_TYPES.get().push(Optional.ofNullable(type));
+        RENDER_TYPES.get().push(type);
     }
 
     public static void popRenderType() {
-        Deque<Optional<RenderType>> stack = RENDER_TYPES.get();
-        if (!stack.isEmpty()) {
-            stack.pop();
-        }
+        RENDER_TYPES.get().pop();
     }
 
     @Nullable
     public static RenderType currentRenderType() {
-        Optional<RenderType> top = RENDER_TYPES.get().peek();
-        return top == null ? null : top.orElse(null);
+        return RENDER_TYPES.get().peek();
     }
 
     public static void trackTexture(@Nullable ResourceLocation location) {
@@ -100,6 +92,9 @@ public final class RemoteRenderer {
         batch.clear();
         batch.active = true;
         batch.renderType = renderType;
+        // Cache once per layer instead of calling toString().toLowerCase()
+        // for every chunk draw call.
+        batch.translucent = isTranslucentChunkLayer(renderType);
         HANDLED_DRAW.remove();
     }
 
@@ -107,6 +102,7 @@ public final class RemoteRenderer {
         ChunkBatch batch = CHUNK_BATCH.get();
         batch.clear();
         batch.renderType = null;
+        batch.translucent = false;
         batch.active = false;
         HANDLED_DRAW.remove();
     }
@@ -121,23 +117,13 @@ public final class RemoteRenderer {
     public static boolean enqueueChunkDraw(VertexBuffer buffer, @Nullable ShaderInstance shader) {
         HANDLED_DRAW.remove();
         ChunkBatch batch = CHUNK_BATCH.get();
-        if (!batch.active || batch.renderType == null || isTranslucentChunkLayer(batch.renderType)) {
+        if (!batch.active || batch.renderType == null || batch.translucent) {
             return false;
         }
         if (isBypassed() || !RenderSystem.isOnRenderThread()) {
             return false;
         }
         try {
-            RemoteVertexBuffer remoteBuffer = (RemoteVertexBuffer) (Object) buffer;
-            MeshSnapshot snapshot = remoteBuffer.lanrender$snapshot();
-            if (snapshot == null || snapshot.vertexCount <= 0 || snapshot.vertexData.length == 0
-                    || snapshot.vertexStride <= 0 || snapshot.elements.isEmpty()
-                    || remoteBuffer.lanrender$meshId() == 0) {
-                return false;
-            }
-            if ("LINES".equals(snapshot.primitiveMode) || "LINE_STRIP".equals(snapshot.primitiveMode)) {
-                return false;
-            }
             float ox = 0.0F;
             float oy = 0.0F;
             float oz = 0.0F;
@@ -152,13 +138,23 @@ public final class RemoteRenderer {
             }
             if (!RemoteEngine.get().isEnabled()) {
                 // Local fast path: compact region renderer when offload is off.
-                if (!hasChunkOffset || !RemoteEngine.get().localTerrainEnabled()
-                        || !LocalTerrainRenderer.supports(batch.renderType)
-                        || !LocalTerrainRenderer.enqueue(buffer, snapshot, ox, oy, oz)) {
+                // The compact mesh was captured at upload time, so no full
+                // snapshot is needed here.
+                if (!hasChunkOffset || !LocalTerrainRenderer.enqueue(buffer, ox, oy, oz)) {
                     return false;
                 }
                 HANDLED_DRAW.set(buffer);
                 return true;
+            }
+            RemoteVertexBuffer remoteBuffer = (RemoteVertexBuffer) (Object) buffer;
+            MeshSnapshot snapshot = remoteBuffer.lanrender$snapshot();
+            if (snapshot == null || snapshot.vertexCount <= 0 || snapshot.vertexData.length == 0
+                    || snapshot.vertexStride <= 0 || snapshot.elements.isEmpty()
+                    || remoteBuffer.lanrender$meshId() == 0) {
+                return false;
+            }
+            if ("LINES".equals(snapshot.primitiveMode) || "LINE_STRIP".equals(snapshot.primitiveMode)) {
+                return false;
             }
             if (!RemoteEngine.get().isConnected() && !RemoteEngine.get().ensureConnected()) {
                 if (!RemoteEngine.get().failOpen()) {
@@ -474,7 +470,10 @@ public final class RemoteRenderer {
         return request;
     }
 
-    private static boolean isTranslucentChunkLayer(RenderType renderType) {
+    private static boolean isTranslucentChunkLayer(@Nullable RenderType renderType) {
+        if (renderType == null) {
+            return false;
+        }
         if (renderType == RenderType.translucent()) {
             return true;
         }
@@ -535,6 +534,30 @@ public final class RemoteRenderer {
         }
     }
 
+    /** Small array stack without Optional allocation per layer. */
+    private static final class RenderTypeStack {
+        private RenderType[] values = new RenderType[16];
+        private int size;
+
+        void push(@Nullable RenderType type) {
+            if (size == values.length) {
+                values = Arrays.copyOf(values, size * 2);
+            }
+            values[size++] = type;
+        }
+
+        void pop() {
+            if (size > 0) {
+                values[--size] = null;
+            }
+        }
+
+        @Nullable
+        RenderType peek() {
+            return size == 0 ? null : values[size - 1];
+        }
+    }
+
     private static final class PendingChunk {
         VertexBuffer buffer;
         RemoteVertexBuffer remote;
@@ -547,6 +570,7 @@ public final class RemoteRenderer {
 
     private static final class ChunkBatch {
         boolean active;
+        boolean translucent;
         RenderType renderType;
         PendingChunk[] pool = new PendingChunk[256];
         int[] failedIndices = new int[256];
