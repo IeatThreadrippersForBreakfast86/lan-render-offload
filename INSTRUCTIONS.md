@@ -166,13 +166,18 @@ PC. The installer writes `"enabled": false`, `"localOptimizations": true`,
 G1GC `JvmArgs` to `instance.cfg`. It does not install Sodium or support mods,
 lower video settings or force a heap size.
 
-LanRender itself draws supported terrain with 20-byte compact vertices, 8 x 4
-x 8 section region pages, one shared quad index buffer and one multi-draw call
-per page. Adaptive upload pacing limits new compact page bytes per frame. A
-chunk that waits draws with the stock VBO for that frame. Background throttle
-pauses world drawing while the window is unfocused. `logs/latest.log` shows
-`LanRender custom engine ready` and `Local terrain renderer active: 20-byte
-vertices, region multi-draw`.
+LanRender itself draws supported terrain with the default arena engine:
+16-byte compact vertices, 8 x 4 x 8 section regions, one growable arena per
+region and layer, one shared quad index buffer and one multi-draw call per
+visible region. The `"terrainEngine": "classic"` config value selects the
+simplified 20-byte page engine instead. Adaptive upload pacing limits new
+compact bytes per frame. A chunk that waits draws with the stock VBO for that
+frame. Background throttle pauses world drawing while the window is unfocused.
+`logs/latest.log` shows `LanRender custom engine ready` and then
+`Arena terrain engine active: 16-byte vertices, growable region arenas, one multi-draw per region`
+for the default engine, or
+`Local terrain renderer active: 20-byte vertices, region multi-draw` for the
+classic fallback.
 
 LAN offload mode (`install-a8.sh` without `--local-engine`) writes
 `"enabled": true`; local terrain rendering turns off because offload uses the
@@ -244,8 +249,10 @@ installer script does the same steps as the installer from Part 1, but reads
 5. Start Prism Launcher, select **LAN Render 1.21.1**, open Launch, click
    **Launch Offline**, and open a single-player world. The custom engine draws
    the terrain. `logs/latest.log` shows `LanRender custom engine ready` and
-   `Local terrain renderer active: 20-byte vertices, region multi-draw`. No
-   receiver is contacted.
+   `Arena terrain engine active: 16-byte vertices, growable region arenas, one multi-draw per region`
+   (or the classic `Local terrain renderer active: 20-byte vertices, region
+   multi-draw` line after setting `"terrainEngine": "classic"`). No receiver
+   is contacted.
 
 No internet and no Windows 11 PC are needed for this test. The only mod jar is
 LanRender 0.2.0 with the custom engine. Video settings stay at their normal
@@ -370,7 +377,8 @@ or Embeddium.
 | `responseCompression` | `true` | Let the receiver compress responses. Set `false` on a fast LAN if sender CPU is the bottleneck. |
 | `immediateMinVertices` | `4096` | Smaller immediate draws stay on the local GPU. |
 | `localOptimizations` | `true` | Master switch for the local fast path when `enabled` is false. |
-| `localTerrainBatching` | `true` | Compact 20-byte region-batched terrain renderer for `solid`, `cutout` and `cutout_mipped` layers. Needs `localOptimizations=true`. |
+| `localTerrainBatching` | `true` | Compact region-batched terrain renderer for `solid`, `cutout` and `cutout_mipped` layers. Needs `localOptimizations=true`. |
+| `terrainEngine` | `"arena"` | Local terrain engine: `"arena"` for the 16-byte growable arena engine, or `"classic"` for the simplified 20-byte page engine. Other values use `"arena"`. |
 | `backgroundThrottle` | `true` | Pause world drawing while the game window has no focus. |
 | `adaptiveUploadBudget` | `true` | Shrink the compact terrain upload budget when frame time rises. |
 | `uploadBudgetKiB` | `2048` | Fast-frame compact terrain upload budget per frame (64 to 65536 KiB). |
@@ -387,22 +395,27 @@ keys.
 
 For local rendering with no connection attempts, set `"enabled": false` in
 `config/lanrender.json` or add `-Dlanrender.enabled=false`. With the default
-`localOptimizations=true` and `localTerrainBatching=true`, supported terrain
-layers use the LanRender custom engine: 20-byte compact vertices, 8 x 4 x 8
-section region pages, one shared quad index buffer and one multi-draw call per
-region page. Adaptive upload pacing limits new compact page bytes per frame;
-a chunk that waits keeps its stock VBO draw until the next frame has room.
+`localOptimizations=true`, `localTerrainBatching=true` and
+`terrainEngine="arena"`, supported terrain layers use the new arena engine:
+16-byte compact vertices, 8 x 4 x 8 section regions, one growable arena per
+region and layer, one shared quad index buffer and one multi-draw call per
+visible region. Adaptive upload pacing limits new compact bytes per frame; a
+chunk that waits keeps its stock VBO draw until the next frame has room.
 Background throttle pauses world drawing while the window has no focus.
 Translucent and other layers use the stock Minecraft path. New chunk meshes
 are packed directly at upload and the compact array is dropped after GPU
 upload, so local mode keeps no 32-byte CPU snapshot for each chunk. Vanilla
 chunk generation still runs normally.
 
-To return to pure stock local rendering, set `localOptimizations` or
-`localTerrainBatching` to `false` and restart. A failed local shader or draw
-logs `Local terrain optimiser failed` and replays stock draws. The log also
-shows `Local terrain renderer active: 20-byte vertices, region multi-draw` and
-`LanRender custom engine ready`. If Sodium or Embeddium is installed, LanRender
+Set `"terrainEngine": "classic"` and restart to use the simplified 20-byte
+page engine. To return to pure stock local rendering, set `localOptimizations`
+or `localTerrainBatching` to `false` and restart. A failed arena shader logs
+`Arena terrain engine failed` and replays stock draws for that layer, then
+turns the arena engine off for the session; set `terrainEngine` to `classic`
+and restart to use the old path. The log shows `LanRender custom engine ready`
+and `Arena terrain engine active: 16-byte vertices, growable region arenas, one multi-draw per region`,
+plus `Local terrain renderer active: 20-byte vertices, region multi-draw` when
+the classic engine is selected. If Sodium or Embeddium is installed, LanRender
 turns off its own terrain path and the external renderer draws terrain.
 
 With `"failOpen": true` and `enabled` true, the mod also falls back to local
@@ -460,11 +473,11 @@ CI=true ./gradlew test --no-daemon
 ```
 
 On a low-RAM machine `CI=true` skips decompilation. Output:
-`mod/build/libs/lanrender-0.2.0.jar`. There are 14 JUnit tests: 6
-`TerrainVertexCodecTest` tests (compact vertex packing, clamping, rejection and
-region math), 5 protocol unit tests and 3 live socket tests against
-`receiver/dist/lanrender-receiver` (build the receiver first or those 3 are
-skipped).
+`mod/build/libs/lanrender-0.2.0.jar`. There are 27 JUnit tests: 6 classic
+`TerrainVertexCodecTest` tests, 5 `ArenaAllocatorTest` tests, 8 new arena
+codec and region tests (`ArenaVertexCodecTest`), 5 protocol unit tests and 3
+live socket tests against `receiver/dist/lanrender-receiver` (build the
+receiver first or those 3 are skipped).
 
 ### Offline Prism package tool
 
@@ -512,8 +525,8 @@ about 1.04 GB.
 `release/` is ignored by git. Copy deliverables there (`prism-offline.exe`,
 `prism-offline`, `lanrender-receiver.exe`, `lanrender-0.2.0.jar`,
 `lanrender-kit.apk`, `run-receiver.bat`, `run-prism-offline.bat`, `README.md`,
-`INSTRUCTIONS.md`, `docs/PERFORMANCE_ENGINE.md`, `docs/LOCAL_OPTIMIZATION.md`).
-Do not commit `prism-pack.tar` or the kit ZIP.
+`INSTRUCTIONS.md`, `docs/PERFORMANCE_ENGINE.md`, `docs/LOCAL_OPTIMIZATION.md`,
+`docs/RENDER_ENGINE_REWRITE.md`). Do not commit `prism-pack.tar` or the kit ZIP.
 
 ---
 
@@ -603,10 +616,14 @@ New-NetFirewallRule -DisplayName "LAN Render Receiver" -Direction Inbound -Proto
   `renderSectionLayer`, so LanRender disables its hooks. Remove Sodium and
   Embeddium from `minecraft/mods/` and keep `lanrender-0.2.0.jar`.
 - **Local terrain looks wrong or missing:** check `logs/latest.log` for
-  `LanRender custom engine ready`, `Local terrain renderer active: 20-byte
-  vertices, region multi-draw` or `Local terrain optimiser failed`. Set
-  `"localTerrainBatching": false` (or `"localOptimizations": false`) in
-  `config/lanrender.json`, restart, and compare with stock rendering.
+  `LanRender custom engine ready`, `Arena terrain engine active: 16-byte
+  vertices, growable region arenas, one multi-draw per region`, `Arena terrain
+  engine failed`, `Local terrain renderer active: 20-byte vertices, region
+  multi-draw` or `Local terrain optimiser failed`. First set
+  `"terrainEngine": "classic"` in `config/lanrender.json` and restart to test
+  the old page engine. To compare with stock rendering, set
+  `"localTerrainBatching": false` (or `"localOptimizations": false`), restart,
+  and compare with stock rendering.
 - **Replace the mod jar:** close Prism, replace
   `instances/LanRender-1.21.1/minecraft/mods/lanrender-0.2.0.jar` with the new
   `release/lanrender-0.2.0.jar`, then start Prism again. New config keys get
