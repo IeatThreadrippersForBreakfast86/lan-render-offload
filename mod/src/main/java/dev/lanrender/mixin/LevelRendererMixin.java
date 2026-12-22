@@ -2,8 +2,8 @@ package dev.lanrender.mixin;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.VertexBuffer;
-import dev.lanrender.client.LocalTerrainRenderer;
 import dev.lanrender.client.PerformanceEngine;
+import dev.lanrender.client.TerrainEngine;
 import dev.lanrender.client.RemoteRenderer;
 import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
@@ -54,9 +54,9 @@ public abstract class LevelRendererMixin {
         RemoteRenderer.pushRenderType(renderType);
         RemoteRenderer.beginChunkBatch(renderType);
         if (PerformanceEngine.customTerrainActive()) {
-            LocalTerrainRenderer.beginLayer(renderType, x, y, z);
+            TerrainEngine.beginLayer(renderType, x, y, z);
         } else {
-            LocalTerrainRenderer.endLayer();
+            TerrainEngine.endLayer();
         }
     }
 
@@ -84,7 +84,7 @@ public abstract class LevelRendererMixin {
     @Inject(method = "renderSectionLayer", at = @At("RETURN"), require = 0)
     private void lanrender$afterSectionLayer(RenderType renderType, double x, double y, double z,
                                              Matrix4f modelView, Matrix4f projection, CallbackInfo ci) {
-        LocalTerrainRenderer.endLayer();
+        TerrainEngine.endLayer();
         RemoteRenderer.endChunkBatch();
         RemoteRenderer.popRenderType();
     }

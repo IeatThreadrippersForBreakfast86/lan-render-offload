@@ -23,20 +23,20 @@ public final class LanRenderClient {
         PerformanceEngine.configure(config);
         NeoForge.EVENT_BUS.addListener(ClientPlayerNetworkEvent.LoggingIn.class, event -> {
             RemoteEngine.get().reconnectNow();
-            LocalTerrainRenderer.requestReset();
+            TerrainEngine.requestReset();
             PerformanceEngine.requestResetAbTiming();
         });
         NeoForge.EVENT_BUS.addListener(ClientPlayerNetworkEvent.LoggingOut.class, event -> {
             RemoteEngine.get().disconnect();
-            LocalTerrainRenderer.requestReset();
+            TerrainEngine.requestReset();
         });
         boolean externalTerrainRenderer = RemoteEngine.get().externalTerrainRenderer();
-        LanRenderMod.LOGGER.info("LAN Render Offload ready: receiver={}:{} enabled={} failOpen={} compression={} responseCompression={} immediateMinVertices={} localOptimizations={} localTerrainBatching={} backgroundThrottle={} adaptiveUploadBudget={} uploadBudgetKiB={} abTiming={} externalTerrainRenderer={}",
+        LanRenderMod.LOGGER.info("LAN Render Offload ready: receiver={}:{} enabled={} failOpen={} compression={} responseCompression={} immediateMinVertices={} localOptimizations={} localTerrainBatching={} terrainEngine={} backgroundThrottle={} adaptiveUploadBudget={} uploadBudgetKiB={} abTiming={} externalTerrainRenderer={}",
                 config.receiverHost, config.receiverPort, config.enabled, config.failOpen, config.compression,
                 config.responseCompression, config.immediateMinVertices, config.localOptimizations,
-                config.localTerrainBatching, config.backgroundThrottle, config.adaptiveUploadBudget,
+                config.localTerrainBatching, config.terrainEngine, config.backgroundThrottle, config.adaptiveUploadBudget,
                 config.uploadBudgetKiB, config.abTiming, externalTerrainRenderer);
-        LanRenderMod.LOGGER.info("LanRender custom engine ready: 20-byte compact terrain, region multi-draw, adaptive upload pacing, background throttle");
+        LanRenderMod.LOGGER.info("LanRender custom engine ready: terrainEngine={}, adaptive upload pacing, background throttle", config.terrainEngine);
         if (externalTerrainRenderer) {
             LanRenderMod.LOGGER.info("Sodium/Embeddium detected: the external renderer draws terrain; LanRender offload and local terrain hooks are off.");
         }

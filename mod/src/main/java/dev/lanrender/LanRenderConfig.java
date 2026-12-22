@@ -9,6 +9,7 @@ import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Locale;
 
 /**
  * JSON configuration at config/lanrender.json. System properties
@@ -16,6 +17,9 @@ import java.nio.file.Path;
  * override the file values.
  */
 public final class LanRenderConfig {
+    public static final String ENGINE_ARENA = "arena";
+    public static final String ENGINE_CLASSIC = "classic";
+
     public boolean enabled = true;
     public String receiverHost = "127.0.0.1";
     public int receiverPort = 25570;
@@ -33,6 +37,8 @@ public final class LanRenderConfig {
     public boolean localOptimizations = true;
     /** Compact region-batched terrain renderer for solid, cutout and cutout_mipped layers. */
     public boolean localTerrainBatching = true;
+    /** Local terrain engine: "arena" (16-byte arenas) or "classic" (20-byte pages). */
+    public String terrainEngine = ENGINE_ARENA;
     /** Pause world drawing while the game window has no focus. */
     public boolean backgroundThrottle = true;
     /** Shrink the terrain page upload budget when frame time rises. */
@@ -88,6 +94,13 @@ public final class LanRenderConfig {
         autoReconnectMs = Math.max(100, autoReconnectMs);
         immediateMinVertices = Math.max(0, Math.min(1_000_000, immediateMinVertices));
         uploadBudgetKiB = Math.max(64, Math.min(65536, uploadBudgetKiB));
+        if (terrainEngine == null) {
+            terrainEngine = ENGINE_ARENA;
+        }
+        terrainEngine = terrainEngine.trim().toLowerCase(Locale.ROOT);
+        if (!ENGINE_ARENA.equals(terrainEngine) && !ENGINE_CLASSIC.equals(terrainEngine)) {
+            terrainEngine = ENGINE_ARENA;
+        }
     }
 
     public boolean localTerrain() {

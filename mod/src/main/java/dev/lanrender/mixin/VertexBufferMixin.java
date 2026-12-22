@@ -4,9 +4,11 @@ import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.VertexBuffer;
 import dev.lanrender.LanRenderMod;
 import dev.lanrender.client.LocalTerrainMesh;
-import dev.lanrender.client.LocalTerrainRenderer;
 import dev.lanrender.client.MeshSnapshot;
 import dev.lanrender.client.RemoteRenderer;
+import dev.lanrender.client.TerrainEngine;
+import dev.lanrender.client.arena.NextTerrainMesh;
+import dev.lanrender.client.arena.NextTerrainRenderer;
 import dev.lanrender.net.RemoteEngine;
 import dev.lanrender.client.RemoteVertexBuffer;
 import org.spongepowered.asm.mixin.Mixin;
@@ -26,6 +28,8 @@ public abstract class VertexBufferMixin implements RemoteVertexBuffer {
     private MeshSnapshot lanrender$snapshot;
     @Unique
     private LocalTerrainMesh lanrender$localTerrainMesh;
+    @Unique
+    private NextTerrainMesh lanrender$nextTerrainMesh;
     @Unique
     private long lanrender$meshId;
     @Unique
@@ -50,16 +54,19 @@ public abstract class VertexBufferMixin implements RemoteVertexBuffer {
             return;
         }
         // Drop the old local terrain slot before the mesh revision changes.
-        LocalTerrainRenderer.requestInvalidate((VertexBuffer) (Object) this);
+        TerrainEngine.requestInvalidate((VertexBuffer) (Object) this);
         try {
             if (local) {
-                // Local mode only needs the 20-byte compact mesh, not the full
-                // 32-byte snapshot and protocol element list used for offload.
-                LocalTerrainMesh compact = LocalTerrainMesh.capture(meshData);
+                // Local mode keeps one compact mesh only: 16 bytes for the
+                // arena engine or 20 bytes for the classic page engine.
+                boolean arena = TerrainEngine.arenaSelected();
+                LocalTerrainMesh compact = arena ? null : LocalTerrainMesh.capture(meshData);
+                NextTerrainMesh next = arena ? NextTerrainMesh.capture(meshData) : null;
                 this.lanrender$meshId = this.lanrender$meshId == 0L ? RemoteRenderer.nextMeshId() : this.lanrender$meshId;
                 this.lanrender$revision++;
                 this.lanrender$setSnapshot(null);
                 this.lanrender$setLocalTerrainMesh(compact);
+                this.lanrender$setNextTerrainMesh(next);
                 this.lanrender$clearUploaded();
             } else {
                 MeshSnapshot snapshot = meshData == null ? null : MeshSnapshot.from(meshData);
@@ -71,12 +78,14 @@ public abstract class VertexBufferMixin implements RemoteVertexBuffer {
                 this.lanrender$revision++;
                 this.lanrender$setSnapshot(snapshot);
                 this.lanrender$setLocalTerrainMesh(null);
+                this.lanrender$setNextTerrainMesh(null);
                 this.lanrender$clearUploaded();
             }
         } catch (Throwable t) {
             this.lanrender$revision++;
             this.lanrender$setSnapshot(null);
             this.lanrender$setLocalTerrainMesh(null);
+            this.lanrender$setNextTerrainMesh(null);
             this.lanrender$clearUploaded();
             LanRenderMod.LOGGER.warn("Could not snapshot VertexBuffer upload: {}", t.toString());
         }
@@ -91,9 +100,10 @@ public abstract class VertexBufferMixin implements RemoteVertexBuffer {
 
     @Inject(method = "close", at = @At("HEAD"))
     private void lanrender$clear(CallbackInfo ci) {
-        LocalTerrainRenderer.requestInvalidate((VertexBuffer) (Object) this);
+        TerrainEngine.requestInvalidate((VertexBuffer) (Object) this);
         this.lanrender$setSnapshot(null);
         this.lanrender$setLocalTerrainMesh(null);
+        this.lanrender$setNextTerrainMesh(null);
         this.lanrender$clearUploaded();
     }
 
@@ -115,6 +125,16 @@ public abstract class VertexBufferMixin implements RemoteVertexBuffer {
     @Override
     public void lanrender$setLocalTerrainMesh(LocalTerrainMesh mesh) {
         this.lanrender$localTerrainMesh = mesh;
+    }
+
+    @Override
+    public NextTerrainMesh lanrender$nextTerrainMesh() {
+        return this.lanrender$nextTerrainMesh;
+    }
+
+    @Override
+    public void lanrender$setNextTerrainMesh(NextTerrainMesh mesh) {
+        this.lanrender$nextTerrainMesh = mesh;
     }
 
     @Override
