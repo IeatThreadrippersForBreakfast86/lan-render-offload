@@ -26,6 +26,7 @@ Windows 11 PC (while playing). All machines must be on the same LAN or Wi-Fi.
 | Windows 11 PC has internet; build and serve the package there | [Part 2](#part-2---build-and-serve-on-the-windows-11-pc) |
 | Add the mod to an existing instance on the Lubuntu laptop | [Part 3](#part-3---manual-mod-and-receiver-setup) |
 | Play without the receiver | [Standalone mode](#standalone-mode) |
+| Run the A8 with Sodium and support mods | [Local performance engine](#local-performance-engine) |
 | Build from source | [Part 4](#part-4---build-from-source) |
 | Flags, errors, firewall | [Part 5](#part-5---reference), [Part 6](#part-6---troubleshooting) |
 
@@ -60,12 +61,13 @@ Output: `release/lanrender-kit.apk`. The first build creates
 4. Pick a folder such as Downloads. The name is
    `lanrender-offline-kit.zip`. Tap Save.
 5. Keep Wi-Fi on and the app open or in the background. The notification bar
-   shows progress. The ZIP is about 1.04 GB.
+   shows progress. The ZIP is about 1.05 GB.
 6. Wait for **"Kit ZIP saved."**
 
-The app downloads 4066 files: 3 Prism metadata files, 174 library artifacts,
-the Mojang client mappings file, asset index `17`, 3890 asset objects and the
-Linux x64 Java 21 runtime. Every file is checked with size and SHA-1 or
+The app downloads 4075 files: 3 Prism metadata files, 174 library artifacts,
+the Mojang client mappings file, asset index `17`, 3890 asset objects, the
+Linux x64 Java 21 runtime and 9 pinned local performance engine mods from
+Modrinth (about 6.2 MiB). Every file is checked with size and SHA-1 or
 SHA-256. On failure or cancel the partial ZIP is deleted; tap **Create kit ZIP
 again** to retry. The phone needs about 1 GB free for the ZIP plus about
 150 MB temp space (minimum 512 MiB free in its temp area to start).
@@ -134,9 +136,10 @@ The script needs `bash`, `tar`, and `curl` or `wget` on the Lubuntu laptop. It:
    file and `data/client.lzma`; it does not run `DOWNLOAD_MOJMAPS`. If all seven
    outputs exist, the step is skipped.
 5. Creates `<Prism data>/instances/LanRender-1.21.1` on the Lubuntu laptop,
-   writes `instance.cfg` with the bundled Java path, and writes
-   `minecraft/config/lanrender.json` with the Windows 11 PC as receiver host,
-   port 25570, token, `failOpen: true` and default tuning values.
+   writes `instance.cfg` with the bundled Java path and tuned G1GC `JvmArgs`,
+   and writes `minecraft/config/lanrender.json` with the Windows 11 PC as
+   receiver host, port 25570, token, `failOpen: true` and default tuning values.
+   By default the 9 performance mods stay inactive in `minecraft/performance-mods/`.
 6. Removes the unpack folder and, unless `--keep-cache` is given, the tar.
 
 Installer options:
@@ -149,9 +152,33 @@ Installer options:
 | `--prism-dir DIR` | Prism data folder on the Lubuntu laptop. Default: auto-detect. |
 | `--replace-instance` | Delete an existing `LanRender-1.21.1` instance first (deletes worlds and settings). |
 | `--keep-cache` | Keep the downloaded tar. |
+| `--local-engine` | Install the local performance engine: copy the 9 performance mods into `minecraft/mods/`, set `enabled: false`, remove `performance-mods/`. No receiver is needed. |
 | `-h`, `--help` | Show help. |
 
 Allow about 3 GB free on the Lubuntu laptop during install.
+
+#### Local performance engine
+
+Use `bash install-a8.sh --local-engine` for local play without the Windows 11
+PC. The installer copies Sodium 0.8.15, Lithium, FerriteCore, ModernFix,
+ImmediatelyFast, EntityCulling, MoreCulling, Cloth Config and Dynamic FPS from
+`minecraft/performance-mods/` into `minecraft/mods/`, removes the temporary
+folder, writes `"enabled": false`, `"localOptimizations": true` and
+`"localTerrainBatching": true`, and writes tuned G1GC `JvmArgs` to
+`instance.cfg`. It does not lower video settings or force a heap size.
+
+Sodium replaces the terrain renderer. LanRender detects Sodium through
+NeoForge `ModList` at launch and turns off its offload and local terrain hooks;
+`logs/latest.log` shows `externalTerrainRenderer=true` and
+`Sodium/Embeddium detected: the external renderer draws terrain; LanRender
+offload and local terrain hooks are off.` The game draws terrain through
+Sodium while the support mods reduce game-logic, memory, immediate-draw and
+culling work.
+
+Keep Sodium inactive for LAN offload (`install-a8.sh` without
+`--local-engine`), because Sodium overwrites the method the offload hook uses.
+See [`docs/PERFORMANCE_ENGINE.md`](docs/PERFORMANCE_ENGINE.md). No frame rate
+or frame-drop result is guaranteed on the A8-6410.
 
 ### 5. Receiver on the Windows 11 PC (no internet)
 
@@ -209,34 +236,44 @@ installer script does the same steps as the installer from Part 1, but reads
    If the instance already exists, add `--replace-instance`.
 4. The script copies the libraries and assets into Prism, extracts the bundled
    Java 21, builds the patched NeoForge client files with the five offline
-   processors, and creates the **LAN Render 1.21.1** instance. It sets
-   `"enabled": false` in `config/lanrender.json`, so the game renders locally
+   processors, and creates the **LAN Render 1.21.1** instance. `install-local.sh`
+   uses local engine mode by default: it copies the 9 performance mods into
+   `minecraft/mods/`, removes `minecraft/performance-mods/`, sets
+   `"enabled": false` and writes tuned G1GC `JvmArgs`. The game renders locally
    and makes no receiver connection attempts.
 5. Start Prism Launcher, select **LAN Render 1.21.1**, open Launch, click
-   **Launch Offline**, and open a single-player world. With `enabled` false and
-   the default local keys true, supported terrain uses the local fast path and
-   no receiver is contacted. `logs/latest.log` shows
-   `Local terrain renderer active: 20-byte vertices, region multi-draw`.
+   **Launch Offline**, and open a single-player world. Sodium draws the terrain;
+   LanRender turns off its own terrain and offload hooks when it detects Sodium.
+   `logs/latest.log` shows `externalTerrainRenderer=true` and
+   `Sodium/Embeddium detected: the external renderer draws terrain; LanRender
+   offload and local terrain hooks are off.` No receiver is contacted.
 
-No internet and no Windows 11 PC are needed for this test. The mod uses the
-local fast path while `enabled` is false: 20-byte compact vertices, 8 x 4 x 8
-section region pages and one multi-draw call per region page for `solid`,
-`cutout` and `cutout_mipped` terrain. Translucent and unsupported layers stay
-on the stock Minecraft path. New chunk meshes are packed once at upload time and
-the compact array is dropped after GPU upload; no 32-byte CPU snapshot is kept
-in local mode. Vanilla chunk generation still runs normally.
+No internet and no Windows 11 PC are needed for this test. The installed mods
+are LanRender 0.2.0 plus Sodium 0.8.15, Lithium, FerriteCore, ModernFix,
+ImmediatelyFast, EntityCulling, MoreCulling, Cloth Config and Dynamic FPS.
+Sodium replaces terrain rendering. Video settings stay at their normal values
+and no fixed heap size is forced.
+
+`install-local.sh --host <windows-pc-ip>` uses LAN offload mode instead. It
+copies only `lanrender-0.2.0.jar` into `mods/`, leaves the 9 performance mods
+inactive in `minecraft/performance-mods/`, and writes `"enabled": true` with
+the receiver host and token.
 
 To replace the mod jar on the Lubuntu laptop, close Prism and replace
 `instances/LanRender-1.21.1/minecraft/mods/lanrender-0.2.0.jar` with the new
 `release/lanrender-0.2.0.jar` (Flatpak path:
 `~/.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher/instances/LanRender-1.21.1/minecraft/mods/`).
 The file name is unchanged, so delete or overwrite the old jar. Keep the config
-file; new keys get their defaults on launch.
+file; new keys get their defaults on launch. To change the performance engine,
+replace the jars in `minecraft/mods/` from `release/performance-mods/` or from
+`instance/minecraft/performance-mods/` in the tar when the kit is unpacked.
 
-To use LAN offload later, start the receiver on the Windows 11 PC and set
-`"enabled": true` and `receiverHost` to the Windows 11 PC address in
-`instances/LanRender-1.21.1/minecraft/config/lanrender.json`, or rerun the
-script with `--replace-instance --host <windows-pc-ip>`.
+To use LAN offload later, start the receiver on the Windows 11 PC and remove
+the 9 performance mods from `minecraft/mods/` (Sodium conflicts with the
+offload hook), set `"enabled": true` and `receiverHost` to the Windows 11 PC
+address in `instances/LanRender-1.21.1/minecraft/config/lanrender.json`, or
+rerun `install-local.sh --replace-instance --host <windows-pc-ip>` (or the
+served script with `--replace-instance --host <windows-pc-ip>`).
 
 ---
 
@@ -248,9 +285,10 @@ internet. Put `prism-offline.exe`, `run-prism-offline.bat` and
 `run-prism-offline.bat`. It runs `prism-offline.exe run`:
 
 1. The first run downloads about 1.1 GB, checks every file, runs the official
-   NeoForge installer headless, and packs `prism-pack\prism-pack.tar` (about
-   1.04 GB). The patched NeoForge client files are already inside, so the
-   installer on the Lubuntu laptop skips the local processor step.
+   NeoForge installer headless, downloads the 9 local performance mods, and
+   packs `prism-pack\prism-pack.tar` (about 1049 MiB, 4090 files). The patched
+   NeoForge client files are already inside, so the installer on the Lubuntu
+   laptop skips the local processor step.
 2. It serves the package on port 25571 and prints the two commands. Close
    Prism on the Lubuntu laptop and run them there, for example:
 
@@ -264,7 +302,8 @@ internet. Put `prism-offline.exe`, `run-prism-offline.bat` and
    laptop and click **Launch Offline**.
 4. Later runs reuse `prism-pack\prism-pack.tar`. Use `prism-offline build` to
    build without serving, or `prism-offline serve` to serve an existing
-   package.
+   package. For local play with the performance engine, run the install
+   command with `--local-engine`.
 
 If the Lubuntu laptop cannot reach the Windows 11 PC, run
 `prism-offline.exe serve -host <windows-pc-ip>` on the Windows 11 PC, allow
@@ -307,6 +346,20 @@ Instead of editing the file, pass JVM properties:
 where `192.168.1.50` is the Windows 11 PC.
 `-Dlanrender.enabled=false` turns the mod off.
 
+### Local performance engine (manual setup)
+
+For local play without a receiver, put these 9 pinned NeoForge 1.21.1 mods in
+`instances/LanRender-1.21.1/minecraft/mods/` next to `lanrender-0.2.0.jar`:
+Sodium 0.8.15, Lithium 0.15.4, FerriteCore 7.0.3, ModernFix 5.28.0,
+ImmediatelyFast 1.6.15, EntityCulling 1.12.3, MoreCulling 1.0.11, Cloth Config
+15.0.166 and Dynamic FPS 3.11.4. The installers get them from
+`minecraft/performance-mods/`; the local `release/performance-mods/` folder has
+copies. Set `"enabled": false` in `config/lanrender.json` and restart.
+
+Do not put Sodium or Embeddium in the `mods/` folder for LAN offload. Sodium
+overwrites `renderSectionLayer`, so LanRender detects it and turns off the
+offload and local terrain hooks. The game then renders with Sodium only.
+
 ### Configuration (`config/lanrender.json`)
 
 | Key | Default | Meaning |
@@ -328,19 +381,22 @@ where `192.168.1.50` is the Windows 11 PC.
 Missing keys take their defaults. JVM properties `lanrender.host`,
 `lanrender.port`, `lanrender.token` and `lanrender.enabled` override the file.
 Set either local key to `false` and restart to return to pure stock local
-rendering.
+rendering. When Sodium or Embeddium is installed, LanRender turns off offload
+and its own local terrain path regardless of these keys.
 
 ### Standalone mode
 
 For local rendering with no connection attempts, set `"enabled": false` in
-`config/lanrender.json` or add `-Dlanrender.enabled=false`. With the default
-`localOptimizations=true` and `localTerrainBatching=true`, supported terrain
-layers use the local fast path: 20-byte compact vertices, 8 x 4 x 8 section
-region pages, one shared quad index buffer and one multi-draw call per region
-page. Translucent and other layers use the stock Minecraft path. New chunk
-meshes are packed directly at upload and the compact array is dropped after
-GPU upload, so local mode no longer keeps a 32-byte CPU snapshot for each
-chunk. Vanilla chunk generation still runs normally.
+`config/lanrender.json` or add `-Dlanrender.enabled=false`. With Sodium
+installed (the normal local-engine install), Sodium draws terrain and LanRender
+turns off its own terrain and offload hooks. Without Sodium or Embeddium, and
+with the default `localOptimizations=true` and `localTerrainBatching=true`,
+supported terrain layers use the LanRender local fast path: 20-byte compact
+vertices, 8 x 4 x 8 section region pages, one shared quad index buffer and one
+multi-draw call per region page. Translucent and other layers use the stock
+Minecraft path. New chunk meshes are packed directly at upload and the compact
+array is dropped after GPU upload, so local mode no longer keeps a 32-byte CPU
+snapshot for each chunk. Vanilla chunk generation still runs normally.
 
 To return to pure stock local rendering, set either local key to `false` and
 restart. A failed local shader or draw logs
@@ -362,9 +418,11 @@ retries, use `enabled=false`.
 - Keep `-cache-mb` at 2048 unless high render distances need more.
 - Use a normal render distance. More visible chunks mean more receiver output
   each frame.
-- On the Lubuntu laptop with `enabled=false`, keep `localOptimizations` and
-  `localTerrainBatching` true. If terrain looks wrong, set
-  `localTerrainBatching` false to compare with stock rendering.
+- On the Lubuntu laptop with `enabled=false`, the normal local setup uses
+  Sodium and the support mods. Keep `localOptimizations` and
+  `localTerrainBatching` true. If terrain looks wrong, remove the performance
+  mods from `minecraft/mods/` and compare with stock rendering or set
+  `localTerrainBatching` false when Sodium is not installed.
 - The local fast path packs each new chunk mesh once at upload and drops the
   temporary compact copy after GPU upload. It does not skip or disable chunk
   generation.
@@ -408,7 +466,7 @@ cd prism-offline
 ./build.sh        # go test ./..., then builds dist/prism-offline and .exe
 ```
 
-Windows: `cd prism-offline` then `build-windows.bat`. Tests: 6 Go tests.
+Windows: `cd prism-offline` then `build-windows.bat`. Tests: 7 Go tests.
 
 ### Android kit app
 
@@ -422,7 +480,8 @@ ANDROID_SDK_ROOT=/path/to/android-sdk android-app/build-apk.sh
 Output: `release/lanrender-kit.apk`. The script uses `aapt2`, `javac --release
 8 -parameters`, `d8 --min-api 26`, `zipalign` and `apksigner` with
 `android-app/debug.keystore` (created on first build, ignored by git). Min SDK
-26, target SDK 34, version 1.0.0.
+26, target SDK 34, version 1.1.0 (versionCode 2). The app downloads the 9
+performance mods into `instance/minecraft/performance-mods/` in the kit tar.
 
 ### Desktop test of `KitBuilder`
 
@@ -436,14 +495,18 @@ java -cp /tmp/kitclasses:json.jar org.lanrender.offlinekit.KitBuilderCli \
   out-kit.zip kitdir tmpdir
 ```
 
-`kitdir` needs the seven `KitBuilder.KIT_FILES` files.
+`kitdir` needs the seven `KitBuilder.KIT_FILES` files. On success the tar inside
+the ZIP has 4082 entries, including the 9 performance mods under
+`instance/minecraft/performance-mods/`; the output ZIP is about 1.05 GB.
 
 ### Local release folder
 
 `release/` is ignored by git. Copy deliverables there (`prism-offline.exe`,
 `prism-offline`, `lanrender-receiver.exe`, `lanrender-0.2.0.jar`,
 `lanrender-kit.apk`, `run-receiver.bat`, `run-prism-offline.bat`, `README.md`,
-`INSTRUCTIONS.md`). Do not commit `prism-pack.tar` or the kit ZIP.
+`INSTRUCTIONS.md`, `docs/PERFORMANCE_ENGINE.md`, `docs/LOCAL_OPTIMIZATION.md`,
+and `performance-mods/` with the 9 pinned jars). Do not commit
+`prism-pack.tar` or the kit ZIP.
 
 ---
 
@@ -522,17 +585,37 @@ New-NetFirewallRule -DisplayName "LAN Render Receiver" -Direction Inbound -Proto
   laptop, or rerun the installer on the Lubuntu laptop with
   `--host <windows-pc-ip>`.
 - **Run without receiver:** set `"enabled": false` or add
-  `-Dlanrender.enabled=false`. Keep `localOptimizations` and
-  `localTerrainBatching` true for the local fast path.
-- **Local terrain looks wrong or missing:** check `logs/latest.log` for
-  `Local terrain renderer active: 20-byte vertices, region multi-draw` or
-  `Local terrain optimiser failed`. Set `"localTerrainBatching": false` (or
-  `"localOptimizations": false`) in `config/lanrender.json`, restart, and
-  compare with stock rendering.
+  `-Dlanrender.enabled=false`. For the local performance engine, install with
+  `install-local.sh` or `install-a8.sh --local-engine`; check that
+  `minecraft/mods/` has 10 jars (LanRender plus 9 performance mods).
+- **Sodium notice in the log:** `Sodium/Embeddium detected: the external
+  renderer draws terrain; LanRender offload and local terrain hooks are off.`
+  means Sodium is active. This is expected in local engine mode. Remove Sodium
+  and the other performance mods from `minecraft/mods/` to use LAN offload.
+- **LAN offload does nothing with Sodium installed:** Sodium overwrites
+  `renderSectionLayer`, so LanRender disables its hooks. Remove the 9
+  performance mods from `minecraft/mods/` (or reinstall without
+  `--local-engine`) and keep `lanrender-0.2.0.jar`.
+- **Local terrain looks wrong or missing (no Sodium):** check
+  `logs/latest.log` for `Local terrain renderer active: 20-byte vertices,
+  region multi-draw` or `Local terrain optimiser failed`. Set
+  `"localTerrainBatching": false` (or `"localOptimizations": false`) in
+  `config/lanrender.json`, restart, and compare with stock rendering. With
+  Sodium installed this LanRender log line does not appear because Sodium draws
+  the terrain.
 - **Replace the mod jar:** close Prism, replace
   `instances/LanRender-1.21.1/minecraft/mods/lanrender-0.2.0.jar` with the new
   `release/lanrender-0.2.0.jar`, then start Prism again. New config keys get
   their defaults on launch.
+- **Replace or remove performance mods:** close Prism and change the jars in
+  `instances/LanRender-1.21.1/minecraft/mods/`. Copies are in
+  `release/performance-mods/`. For LAN offload, remove all 9 performance jars
+  and leave only `lanrender-0.2.0.jar`.
+- **Performance is not better on the A8:** no FPS is guaranteed. Check that
+  Sodium is in `mods/`, Prism uses the bundled Java 21, video settings are
+  normal, and `instance.cfg` has the G1GC `JvmArgs`. Check the log for mod
+  load errors; a mod version mismatch can stop loading. See
+  [`docs/PERFORMANCE_ENGINE.md`](docs/PERFORMANCE_ENGINE.md) for limits.
 - **No Firewall prompt:** create the rules above as administrator.
 
 ## Security notes
