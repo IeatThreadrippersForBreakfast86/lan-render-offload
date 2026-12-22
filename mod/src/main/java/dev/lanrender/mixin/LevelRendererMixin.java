@@ -53,7 +53,11 @@ public abstract class LevelRendererMixin {
                                               Matrix4f modelView, Matrix4f projection, CallbackInfo ci) {
         RemoteRenderer.pushRenderType(renderType);
         RemoteRenderer.beginChunkBatch(renderType);
-        LocalTerrainRenderer.beginLayer(renderType, x, y, z);
+        if (PerformanceEngine.customTerrainActive()) {
+            LocalTerrainRenderer.beginLayer(renderType, x, y, z);
+        } else {
+            LocalTerrainRenderer.endLayer();
+        }
     }
 
     /**
