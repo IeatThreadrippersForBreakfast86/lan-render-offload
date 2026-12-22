@@ -173,6 +173,14 @@ public final class NextTerrainRenderer {
                     region.vbo = 0;
                 }
             }
+            if (program != 0) {
+                GL20.glDeleteProgram(program);
+                program = 0;
+            }
+            if (quadEbo != 0) {
+                GlStateManager._glDeleteBuffers(quadEbo);
+                quadEbo = 0;
+            }
         } catch (Throwable t) {
             logFailure("arena terrain reset", t);
         } finally {
@@ -185,22 +193,24 @@ public final class NextTerrainRenderer {
         }
     }
 
-    /** Called when a VertexBuffer is closed. Safe from any thread. */
+    /** Called when a VertexBuffer is closed or re-uploaded. Safe from any thread. */
     public static void requestInvalidate(VertexBuffer buffer) {
         if (!RemoteEngine.get().localTerrainEnabled()) {
             return;
         }
+        int expectedRevision = ((RemoteVertexBuffer) (Object) buffer).lanrender$revision();
         if (RenderSystem.isOnRenderThread()) {
-            invalidate(buffer);
+            invalidate(buffer, expectedRevision);
         } else {
-            RenderSystem.recordRenderCall(() -> invalidate(buffer));
+            RenderSystem.recordRenderCall(() -> invalidate(buffer, expectedRevision));
         }
     }
 
-    private static void invalidate(VertexBuffer buffer) {
+    private static void invalidate(VertexBuffer buffer, int expectedRevision) {
         try {
-            Entry entry = ENTRIES.remove(buffer);
-            if (entry != null) {
+            Entry entry = ENTRIES.get(buffer);
+            if (entry != null && entry.revision == expectedRevision) {
+                ENTRIES.remove(buffer);
                 entry.removed = true;
                 Region region = entry.region;
                 region.allocator.release(entry.startVertex, entry.quads * 4);
@@ -279,8 +289,8 @@ public final class NextTerrainRenderer {
                 throw t;
             }
 
-            Entry entry = new Entry(buffer, revision, layerId, sectionIndex,
-                    sectionX, sectionY, sectionZ, region, startVertex, vertexCount / 4);
+            Entry entry = new Entry(buffer, revision, layerId, sectionX, sectionY, sectionZ,
+                    region, startVertex, vertexCount / 4);
             ENTRIES.put(buffer, entry);
             remote.lanrender$setNextTerrainMesh(null);
             queueEntry(entry);
@@ -296,6 +306,7 @@ public final class NextTerrainRenderer {
             return;
         }
         entry.queuedToken = layerToken;
+        entry.drawn = false;
         if (queueSize == queue.length) {
             queue = Arrays.copyOf(queue, queue.length * 2);
         }
@@ -378,6 +389,10 @@ public final class NextTerrainRenderer {
     private static void growStorage(Region region, int oldCapacity, int newCapacity) {
         int savedVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
         int savedArrayBuffer = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
+        // The copy-buffer binding query tokens share their values with the
+        // bind targets in OpenGL 3.1.
+        int savedCopyRead = GL11.glGetInteger(GL31.GL_COPY_READ_BUFFER);
+        int savedCopyWrite = GL11.glGetInteger(GL31.GL_COPY_WRITE_BUFFER);
         int newVbo = 0;
         boolean committed = false;
         try {
@@ -387,19 +402,25 @@ public final class NextTerrainRenderer {
             }
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, newVbo);
             GL15.glBufferData(GL15.GL_ARRAY_BUFFER, (long) newCapacity * VERTEX_BYTES, GL15.GL_DYNAMIC_DRAW);
+            // Drain old errors so the check below belongs to the copy call.
+            while (GL11.glGetError() != GL11.GL_NO_ERROR) {
+                // clear stale error flag
+            }
             GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, region.vbo);
             GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, newVbo);
             GL31.glCopyBufferSubData(GL31.GL_COPY_READ_BUFFER, GL31.GL_COPY_WRITE_BUFFER,
                     0L, 0L, (long) oldCapacity * VERTEX_BYTES);
-            GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, 0);
-            GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, 0);
+            int copyError = GL11.glGetError();
+            if (copyError != GL11.GL_NO_ERROR) {
+                throw new IllegalStateException("arena buffer copy failed: 0x" + Integer.toHexString(copyError));
+            }
             GlStateManager._glBindVertexArray(region.vao);
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, newVbo);
             setupVertexAttributes();
             committed = true;
         } finally {
-            GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, 0);
-            GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, 0);
+            GL15.glBindBuffer(GL31.GL_COPY_READ_BUFFER, savedCopyRead);
+            GL15.glBindBuffer(GL31.GL_COPY_WRITE_BUFFER, savedCopyWrite);
             GlStateManager._glBindVertexArray(savedVao);
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, savedArrayBuffer);
             if (!committed && newVbo != 0) {
@@ -409,7 +430,6 @@ public final class NextTerrainRenderer {
         if (committed) {
             int oldVbo = region.vbo;
             region.vbo = newVbo;
-            region.capacity = newCapacity;
             GlStateManager._glDeleteBuffers(oldVbo);
         }
     }
@@ -527,6 +547,11 @@ public final class NextTerrainRenderer {
             int savedProgram = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
             int savedVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
             int savedActiveTexture = GlStateManager._getActiveTexture();
+            GlStateManager._activeTexture(GL13.GL_TEXTURE0);
+            int savedTex0 = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+            GlStateManager._activeTexture(GL13.GL_TEXTURE2);
+            int savedTex2 = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+            GlStateManager._activeTexture(savedActiveTexture);
             try {
                 GL20.glUseProgram(program);
 
@@ -587,9 +612,18 @@ public final class NextTerrainRenderer {
                     GlStateManager._glBindVertexArray(region.vao);
                     GL32.glMultiDrawElementsBaseVertex(GL11.GL_TRIANGLES, countsScratch,
                             GL11.GL_UNSIGNED_SHORT, pointersScratch, basesScratch);
+                    for (Entry drawn = region.frameHead; drawn != null; drawn = drawn.nextInFrame) {
+                        if (!drawn.removed) {
+                            drawn.drawn = true;
+                        }
+                    }
                 }
             } finally {
                 GlStateManager._glBindVertexArray(savedVao);
+                GlStateManager._activeTexture(GL13.GL_TEXTURE0);
+                GlStateManager._bindTexture(savedTex0);
+                GlStateManager._activeTexture(GL13.GL_TEXTURE2);
+                GlStateManager._bindTexture(savedTex2);
                 GlStateManager._activeTexture(savedActiveTexture);
                 GL20.glUseProgram(savedProgram);
             }
@@ -638,7 +672,7 @@ public final class NextTerrainRenderer {
             }
             for (int i = 0; i < queueSize; i++) {
                 Entry entry = queue[i];
-                if (entry == null || entry.removed) {
+                if (entry == null || entry.removed || entry.drawn) {
                     continue;
                 }
                 if (shader != null && shader.CHUNK_OFFSET != null) {
@@ -765,7 +799,6 @@ public final class NextTerrainRenderer {
         final int originY;
         final int originZ;
         final ArenaAllocator allocator;
-        int capacity;
         int vao;
         int vbo;
         int frameToken;
@@ -778,7 +811,6 @@ public final class NextTerrainRenderer {
             this.originY = ArenaRegionMath.regionOriginY(key.ry());
             this.originZ = ArenaRegionMath.regionOriginZ(key.rz());
             this.allocator = new ArenaAllocator(capacity);
-            this.capacity = capacity;
         }
     }
 
@@ -786,7 +818,6 @@ public final class NextTerrainRenderer {
         final VertexBuffer buffer;
         final int revision;
         final int layerId;
-        final int sectionIndex;
         final int sectionX;
         final int sectionY;
         final int sectionZ;
@@ -796,14 +827,14 @@ public final class NextTerrainRenderer {
         Entry nextInFrame;
         int queuedToken;
         boolean removed;
+        boolean drawn;
 
-        Entry(VertexBuffer buffer, int revision, int layerId, int sectionIndex,
+        Entry(VertexBuffer buffer, int revision, int layerId,
               int sectionX, int sectionY, int sectionZ, Region region,
               int startVertex, int quads) {
             this.buffer = buffer;
             this.revision = revision;
             this.layerId = layerId;
-            this.sectionIndex = sectionIndex;
             this.sectionX = sectionX;
             this.sectionY = sectionY;
             this.sectionZ = sectionZ;
