@@ -78,7 +78,7 @@ public final class KitBuilder {
     static final long MOJMAPS_SIZE = 9598610L;
     static final String MOJMAPS_SHA1 = "2244b6f072256667bcd9a73df124d6c58de77992";
     static final String[] KIT_FILES = {
-        "START-HERE.bat", "README.txt", "run-receiver.bat", "mmc-pack.json",
+        "START-HERE.bat", "README.txt", "run-receiver.bat", "mmc-pack.json", "install-local.sh",
         "prism-offline.exe", "lanrender-receiver.exe", "lanrender-0.2.0.jar"
     };
     static final Charset UTF8 = Charset.forName("UTF-8");
@@ -252,6 +252,8 @@ public final class KitBuilder {
             addZipFile(zos, "lanrender-offline/START-HERE.bat", new File(kitDir, "START-HERE.bat"));
             addZipFile(zos, "lanrender-offline/README.txt", new File(kitDir, "README.txt"));
             addZipFile(zos, "lanrender-offline/run-receiver.bat", new File(kitDir, "run-receiver.bat"));
+            addZipFile(zos, "lanrender-offline/install-local.sh", new File(kitDir, "install-local.sh"));
+            addZipFile(zos, "lanrender-offline/lanrender-0.2.0.jar", new File(kitDir, "lanrender-0.2.0.jar"));
             addZipFile(zos, "lanrender-offline/lanrender-receiver.exe", new File(kitDir, "lanrender-receiver.exe"));
             addZipFile(zos, "lanrender-offline/prism-offline.exe", new File(kitDir, "prism-offline.exe"));
 
