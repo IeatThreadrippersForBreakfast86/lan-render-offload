@@ -26,7 +26,8 @@ Usage: bash install-local.sh [options]
                       folder and ./lanrender-offline.
   --prism-dir DIR     Prism data folder (default: auto-detect, including Flatpak).
   --host HOST         Windows 11 PC receiver address written into the config.
-                      This also turns LAN offload on. Default: off (local play).
+                      This also turns LAN offload on. Default: off (local play
+                      with the bundled performance engine: Sodium and support mods).
   --token TOKEN       Receiver token written into the config (default: change-me).
   --replace-instance  Delete an existing LanRender-1.21.1 instance and reinstall it.
   --keep-cache        Keep the unpacked package in ~/.cache/lanrender-prism.
@@ -352,6 +353,15 @@ ENABLED=false
 if [ "$ENABLE_OFFLOAD" -eq 1 ]; then
   ENABLED=true
 fi
+PERF_DIR="$INST/minecraft/performance-mods"
+if [ "$ENABLE_OFFLOAD" -eq 0 ]; then
+  if [ -d "$PERF_DIR" ] && compgen -G "$PERF_DIR/*.jar" >/dev/null; then
+    cp "$PERF_DIR"/*.jar "$INST/minecraft/mods/"
+    rm -rf "$PERF_DIR"
+  else
+    echo "Warning: package has no performance mods; the local performance engine is not installed." >&2
+  fi
+fi
 cat > "$INST/minecraft/config/lanrender.json" <<EOF
 {
   "enabled": $ENABLED,
@@ -364,7 +374,9 @@ cat > "$INST/minecraft/config/lanrender.json" <<EOF
   "autoReconnectMs": 2000,
   "compression": true,
   "responseCompression": true,
-  "immediateMinVertices": 4096
+  "immediateMinVertices": 4096,
+  "localOptimizations": true,
+  "localTerrainBatching": true
 }
 EOF
 cat > "$INST/instance.cfg" <<EOF
@@ -376,7 +388,8 @@ iconKey=default
 AutomaticJava=false
 OverrideJavaLocation=true
 JavaPath=$JAVA
-OverrideJavaArgs=false
+OverrideJavaArgs=true
+JvmArgs=-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=100 -XX:+UnlockExperimentalVMOptions -XX:G1NewSizePercent=30 -XX:G1MaxNewSizePercent=40 -XX:G1HeapRegionSize=8M -XX:G1ReservePercent=15 -XX:InitiatingHeapOccupancyPercent=20 -XX:+DisableExplicitGC
 OverrideMemory=false
 OverrideConsole=false
 OverrideWindow=false
@@ -401,10 +414,10 @@ echo "  3. Open a single-player world."
 echo
 if [ "$ENABLE_OFFLOAD" -eq 1 ]; then
   echo "LAN offload is on. Receiver: $RECEIVER_HOST port 25570, token $TOKEN."
+  echo "The bundled performance mods stay inactive in performance-mods/ because Sodium conflicts with LAN offload."
 else
-  echo "LAN offload is off (enabled=false), so the game renders locally without the Windows 11 PC."
-  echo "To use LAN offload later, set \"enabled\": true and \"receiverHost\" in:"
-  echo "  $INST/minecraft/config/lanrender.json"
+  echo "LAN offload is off (enabled=false). The local performance engine is on: Sodium and support mods."
+  echo "To use LAN offload later, reinstall with --replace-instance --host <windows-pc-ip>."
 fi
 echo
 echo "Game folder: $INST/minecraft"
