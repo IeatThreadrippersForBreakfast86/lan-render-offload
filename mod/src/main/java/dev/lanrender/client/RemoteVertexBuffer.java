@@ -6,6 +6,10 @@ public interface RemoteVertexBuffer {
 
     void lanrender$setSnapshot(MeshSnapshot snapshot);
 
+    LocalTerrainMesh lanrender$localTerrainMesh();
+
+    void lanrender$setLocalTerrainMesh(LocalTerrainMesh mesh);
+
     long lanrender$meshId();
 
     int lanrender$revision();

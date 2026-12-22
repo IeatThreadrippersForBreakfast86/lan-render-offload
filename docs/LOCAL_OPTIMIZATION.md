@@ -81,8 +81,20 @@ three alpha cutoffs: none for solid, `0.1` for cutout, `0.5` for cutout_mipped.
 - `RenderSystem._setShaderTexture` texture tracking and immediate-draw offload
   checks are skipped when offload is disabled.
 - Static chunk snapshots are not captured at all when offload is off and local
-  terrain optimisations are off. When local terrain is on, snapshots are
-  captured once per upload/build and converted once per mesh revision.
+  terrain optimisations are off.
+- In local terrain mode, `VertexBuffer.upload` packs the BLOCK mesh straight
+  into a 20-byte compact array with `TerrainVertexCodec.compressBlock` and does
+  not create a `MeshSnapshot` (no 32-byte copy, protocol element list or index
+  copy). The compact array is released after the chunk is uploaded to its GPU
+  page.
+- Cached chunk draws look up `ChunkEntry` by buffer, revision, layer and section
+  coordinates. A `RegionKey` is created only for a new or changed mesh, never
+  per chunk per frame.
+- The translucent-layer check (`toString().toLowerCase()`) is computed once per
+  layer instead of once per chunk draw, and the render-type stack uses a small
+  array instead of allocating an `Optional` per layer.
+- Vanilla chunk generation and meshing are not changed or skipped. Only the
+  mod-side upload and draw hooks are lighter.
 
 ## 3. Configuration
 
@@ -108,10 +120,11 @@ three alpha cutoffs: none for solid, `0.1` for cutout, `0.5` for cutout_mipped.
 Checked in the build environment:
 
 - `gradle test build` succeeds with Java 21 and all 14 JUnit tests pass. The
-  6 new `TerrainVertexCodecTest` tests cover 32-to-20-byte packing,
-  position/UV/light round-trip and clamping, out-of-range geometry rejection,
-  unsupported mesh rejection, negative section region wrapping and
-  section-index bit layout. Existing protocol and receiver tests also pass.
+  6 `TerrainVertexCodecTest` tests cover 32-to-20-byte packing, direct BLOCK
+  buffer packing, position/UV/light round-trip and clamping, out-of-range
+  geometry rejection, unsupported mesh rejection, negative section region
+  wrapping and section-index bit layout. Existing protocol and receiver tests
+  also pass.
 - The shader logic was checked against the vanilla 1.21.1 shader sources
   (`rendertype_solid.vsh`, `rendertype_solid.fsh`, `rendertype_cutout.fsh`,
   `rendertype_cutout_mipped.fsh`, `fog.glsl`, `light.glsl`) and the shared quad
