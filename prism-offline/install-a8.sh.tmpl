@@ -30,8 +30,7 @@ Usage: bash install-a8.sh [options]
   --host HOST         Receiver PC IPv4 address or name (default: $DEFAULT_RECEIVER_HOST)
   --token TOKEN       Receiver token (default: $TOKEN or LANRENDER_TOKEN)
   --prism-dir DIR     Prism data folder (default: auto-detect)
-  --local-engine      Install the local performance engine (Sodium and support
-                      mods) and set enabled=false. No receiver is used.
+  --local-engine      Run the custom local engine (enabled=false, no receiver).
   --replace-instance  Delete an existing LanRender-1.21.1 instance and reinstall it
   --keep-cache        Keep the downloaded package in ~/.cache/lanrender-prism
   -h, --help          Show this help
@@ -331,15 +330,8 @@ mkdir -p "$INST" "$PRISM_DIR/instances"
 cp -a "$UNPACK/instance/." "$INST/"
 mkdir -p "$INST/minecraft/config"
 ENABLED=true
-PERF_DIR="$INST/minecraft/performance-mods"
 if [ "$ENABLE_OFFLOAD" -ne 1 ]; then
   ENABLED=false
-  if [ -d "$PERF_DIR" ] && compgen -G "$PERF_DIR/*.jar" >/dev/null; then
-    cp "$PERF_DIR"/*.jar "$INST/minecraft/mods/"
-    rm -rf "$PERF_DIR"
-  else
-    echo "Warning: package has no performance mods; the local performance engine is not installed." >&2
-  fi
 fi
 cat > "$INST/minecraft/config/lanrender.json" <<EOF
 {
@@ -355,7 +347,10 @@ cat > "$INST/minecraft/config/lanrender.json" <<EOF
   "responseCompression": true,
   "immediateMinVertices": 4096,
   "localOptimizations": true,
-  "localTerrainBatching": true
+  "localTerrainBatching": true,
+  "backgroundThrottle": true,
+  "adaptiveUploadBudget": true,
+  "uploadBudgetKiB": 2048
 }
 EOF
 cat > "$INST/instance.cfg" <<EOF
@@ -392,7 +387,7 @@ echo "  1. Start Prism Launcher. Close it first if it was open."
 if [ "$ENABLE_OFFLOAD" -eq 1 ]; then
   echo "  2. On the Windows 11 PC, start the render receiver with run-receiver.bat (token: $TOKEN)."
 else
-  echo "  2. Local performance engine is on (Sodium and support mods). No receiver is needed."
+  echo "  2. Custom local engine is on. No receiver is needed."
   echo "     LAN offload is off (enabled=false)."
 fi
 echo "  3. Select \"LAN Render 1.21.1\" in Prism, then open Launch and click Launch Offline."
@@ -403,5 +398,5 @@ echo "Java:        $JAVA"
 if [ "$ENABLE_OFFLOAD" -eq 1 ]; then
   echo "Receiver:    $RECEIVER_HOST port 25570, token $TOKEN"
 else
-  echo "Engine:      local performance engine (Sodium + support mods)"
+  echo "Engine:      LanRender custom local engine"
 fi
