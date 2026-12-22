@@ -318,7 +318,7 @@ public final class LocalTerrainRenderer {
                 GL20.glUniform4f(locFogColor, fogColor[0], fogColor[1], fogColor[2], fogColor[3]);
                 FogShape fogShape = RenderSystem.getShaderFogShape();
                 GL20.glUniform1i(locFogShape, fogShape == null ? 0 : fogShape.getIndex());
-                GL20.glUniform1f(locAlphaCutoff, layerId == 1 ? 0.1F : (layerId == 2 ? 0.5F : 2.0F));
+                GL20.glUniform1f(locAlphaCutoff, layerId == 1 ? 0.1F : (layerId == 2 ? 0.5F : 0.0F));
 
                 for (Page page : TOUCHED_PAGES) {
                     int count = page.frameEntries.size();
@@ -801,7 +801,7 @@ public final class LocalTerrainRenderer {
 
             void main() {
                 vec4 color = texture(Sampler0, texCoord0) * vertexColor * ColorModulator;
-                if (AlphaCutoff >= 0.0 && color.a < AlphaCutoff) {
+                if (AlphaCutoff > 0.0 && color.a < AlphaCutoff) {
                     discard;
                 }
                 if (vertexDistance <= FogStart) {
