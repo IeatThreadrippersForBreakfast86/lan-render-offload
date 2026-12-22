@@ -11,14 +11,19 @@ import (
 )
 
 const (
-	protocolVersion = 1
+	protocolVersion = 2
 
-	tHello        = 1
-	tWelcome      = 2
-	tDrawRequest  = 3
-	tDrawResponse = 4
-	tPing         = 5
-	tPong         = 6
+	tHello                   = 1
+	tWelcome                 = 2
+	tDrawRequest             = 3
+	tDrawResponse            = 4
+	tPing                    = 5
+	tPong                    = 6
+	tDrawBatchRequest        = 7
+	tDrawBatchResponse       = 8
+	flagOutputUntextured     = 1
+	flagResponseUncompressed = 2
+	flagBatchEntryInline     = 1
 
 	usagePosition = 0
 	usageNormal   = 1
@@ -37,7 +42,13 @@ const (
 	outTriangles = 0
 	outLines     = 1
 
-	outputVertexBytes = 24
+	outputVertexBytes           = 24
+	outputVertexBytesTextured   = 24
+	outputVertexBytesUntextured = 16
+
+	statusOK          = 0
+	statusMeshMissing = 1
+	statusError       = 2
 
 	maxFrameBytes        = 160 * 1024 * 1024
 	maxUncompressedBytes = 160 * 1024 * 1024
@@ -83,9 +94,64 @@ type DrawResponse struct {
 	DrawID      int64
 	Error       bool
 	OutputMode  uint8
+	RecordBytes uint8
 	VertexCount int
 	VertexData  []byte
 	Message     string
+}
+
+// BatchEntry is one cached chunk mesh reference, optionally with an inline
+// upload that fills or refreshes the receiver mesh cache.
+type BatchEntry struct {
+	MeshID             int64
+	MeshRevision       int32
+	Flags              int32
+	ChunkOffset        [3]float64
+	PrimitiveMode      string
+	IndexMode          string
+	VertexCount        int
+	VertexStride       int
+	ExplicitIndexCount int
+	Elements           []Element
+	VertexData         []byte
+	IndexData          []byte
+}
+
+func (e *BatchEntry) HasInlineMesh() bool {
+	return e.Flags&flagBatchEntryInline != 0
+}
+
+// DrawBatchRequest draws many static meshes with one shared view state.
+type DrawBatchRequest struct {
+	DrawID         int64
+	Flags          int32
+	ViewportWidth  int32
+	ViewportHeight int32
+	SkyDarken      float64
+	Gamma          float64
+	ColorModulator [4]float64
+	ModelView      Mat4
+	Projection     Mat4
+	Texture        string
+	RenderType     string
+	Entries        []BatchEntry
+}
+
+type BatchEntryResult struct {
+	Status      uint8
+	VertexStart int32
+	VertexCount int32
+	Message     string
+}
+
+// DrawBatchResponse returns one combined vertex buffer and per-entry ranges.
+type DrawBatchResponse struct {
+	DrawID      int64
+	Error       bool
+	Message     string
+	RecordBytes uint8
+	Entries     []BatchEntryResult
+	VertexData  []byte
 }
 
 // Frame is one TCP message.
@@ -277,6 +343,11 @@ func (w *byteWriter) i64(v int64) {
 	binary.BigEndian.PutUint64(b[:], uint64(v))
 	w.buf.Write(b[:])
 }
+func (w *byteWriter) f32(v float32) {
+	var b [4]byte
+	binary.BigEndian.PutUint32(b[:], math.Float32bits(v))
+	w.buf.Write(b[:])
+}
 func (w *byteWriter) bytes(v []byte) {
 	w.buf.Write(v)
 }
@@ -450,9 +521,302 @@ func encodeDrawResponse(res *DrawResponse) []byte {
 		w.u8(0)
 	}
 	w.u8(res.OutputMode)
+	recordBytes := res.RecordBytes
+	if recordBytes == 0 {
+		recordBytes = outputVertexBytesTextured
+	}
+	w.u8(recordBytes)
 	w.i32(int32(res.VertexCount))
 	w.i32(int32(len(res.VertexData)))
 	w.bytes(res.VertexData)
 	w.str(res.Message)
 	return w.buf.Bytes()
+}
+
+func encodeBatchRequest(req *DrawBatchRequest) []byte {
+	var w byteWriter
+	w.i64(req.DrawID)
+	w.i32(req.Flags)
+	w.i32(req.ViewportWidth)
+	w.i32(req.ViewportHeight)
+	w.f32(float32(req.SkyDarken))
+	w.f32(float32(req.Gamma))
+	for i := 0; i < 4; i++ {
+		w.f32(float32(req.ColorModulator[i]))
+	}
+	for i := 0; i < 16; i++ {
+		w.f32(float32(req.ModelView[i]))
+	}
+	for i := 0; i < 16; i++ {
+		w.f32(float32(req.Projection[i]))
+	}
+	w.str(req.Texture)
+	w.str(req.RenderType)
+	w.i32(int32(len(req.Entries)))
+	for i := range req.Entries {
+		e := &req.Entries[i]
+		w.i64(e.MeshID)
+		w.i32(e.MeshRevision)
+		w.i32(e.Flags)
+		w.f32(float32(e.ChunkOffset[0]))
+		w.f32(float32(e.ChunkOffset[1]))
+		w.f32(float32(e.ChunkOffset[2]))
+		if e.HasInlineMesh() {
+			w.str(e.PrimitiveMode)
+			w.str(e.IndexMode)
+			w.i32(int32(e.VertexCount))
+			w.i32(int32(e.VertexStride))
+			w.i32(int32(e.ExplicitIndexCount))
+			w.i32(int32(len(e.Elements)))
+			for _, el := range e.Elements {
+				w.u8(el.Offset)
+				w.u8(el.Type)
+				w.u8(el.Usage)
+				w.u8(el.UVIndex)
+				w.u8(el.Count)
+			}
+			w.i32(int32(len(e.VertexData)))
+			w.bytes(e.VertexData)
+			w.i32(int32(len(e.IndexData)))
+			w.bytes(e.IndexData)
+		}
+	}
+	return w.buf.Bytes()
+}
+
+func decodeBatchRequest(payload []byte) (*DrawBatchRequest, error) {
+	r := byteReader{data: payload}
+	req := &DrawBatchRequest{}
+	var err error
+	if req.DrawID, err = r.i64(); err != nil {
+		return nil, err
+	}
+	if req.Flags, err = r.i32(); err != nil {
+		return nil, err
+	}
+	if req.ViewportWidth, err = r.i32(); err != nil {
+		return nil, err
+	}
+	if req.ViewportHeight, err = r.i32(); err != nil {
+		return nil, err
+	}
+	f32 := func() (float64, error) {
+		v, e := r.f32()
+		return float64(v), e
+	}
+	if req.SkyDarken, err = f32(); err != nil {
+		return nil, err
+	}
+	if req.Gamma, err = f32(); err != nil {
+		return nil, err
+	}
+	for i := 0; i < 4; i++ {
+		if req.ColorModulator[i], err = f32(); err != nil {
+			return nil, err
+		}
+	}
+	for i := 0; i < 16; i++ {
+		if req.ModelView[i], err = f32(); err != nil {
+			return nil, err
+		}
+	}
+	for i := 0; i < 16; i++ {
+		if req.Projection[i], err = f32(); err != nil {
+			return nil, err
+		}
+	}
+	if req.Texture, err = r.str(4096); err != nil {
+		return nil, err
+	}
+	if req.RenderType, err = r.str(4096); err != nil {
+		return nil, err
+	}
+	ec, err := r.i32()
+	if err != nil {
+		return nil, err
+	}
+	if ec < 0 || ec > 100000 {
+		return nil, fmt.Errorf("invalid batch entry count %d", ec)
+	}
+	req.Entries = make([]BatchEntry, ec)
+	for i := range req.Entries {
+		e := &req.Entries[i]
+		if e.MeshID, err = r.i64(); err != nil {
+			return nil, err
+		}
+		if e.MeshRevision, err = r.i32(); err != nil {
+			return nil, err
+		}
+		if e.Flags, err = r.i32(); err != nil {
+			return nil, err
+		}
+		if e.ChunkOffset[0], err = f32(); err != nil {
+			return nil, err
+		}
+		if e.ChunkOffset[1], err = f32(); err != nil {
+			return nil, err
+		}
+		if e.ChunkOffset[2], err = f32(); err != nil {
+			return nil, err
+		}
+		if !e.HasInlineMesh() {
+			continue
+		}
+		var vc, vs, ic, elc int32
+		if e.PrimitiveMode, err = r.str(64); err != nil {
+			return nil, err
+		}
+		if e.IndexMode, err = r.str(16); err != nil {
+			return nil, err
+		}
+		if vc, err = r.i32(); err != nil {
+			return nil, err
+		}
+		if vs, err = r.i32(); err != nil {
+			return nil, err
+		}
+		if ic, err = r.i32(); err != nil {
+			return nil, err
+		}
+		if elc, err = r.i32(); err != nil {
+			return nil, err
+		}
+		if vc < 0 || vs < 0 || ic < 0 || elc < 0 || elc > 32 {
+			return nil, fmt.Errorf("invalid batch mesh counts vertices=%d stride=%d indices=%d elements=%d", vc, vs, ic, elc)
+		}
+		e.VertexCount = int(vc)
+		e.VertexStride = int(vs)
+		e.ExplicitIndexCount = int(ic)
+		e.Elements = make([]Element, elc)
+		for j := range e.Elements {
+			off, e1 := r.u8()
+			if e1 != nil {
+				return nil, e1
+			}
+			typ, e1 := r.u8()
+			if e1 != nil {
+				return nil, e1
+			}
+			usage, e1 := r.u8()
+			if e1 != nil {
+				return nil, e1
+			}
+			uv, e1 := r.u8()
+			if e1 != nil {
+				return nil, e1
+			}
+			count, e1 := r.u8()
+			if e1 != nil {
+				return nil, e1
+			}
+			e.Elements[j] = Element{Offset: off, Type: typ, Usage: usage, UVIndex: uv, Count: count}
+		}
+		if e.VertexData, err = r.blob(32 * 1024 * 1024); err != nil {
+			return nil, err
+		}
+		if e.IndexData, err = r.blob(16 * 1024 * 1024); err != nil {
+			return nil, err
+		}
+	}
+	if r.remaining() != 0 {
+		return nil, errors.New("trailing bytes in batch request")
+	}
+	return req, nil
+}
+
+func encodeBatchResponse(res *DrawBatchResponse) []byte {
+	var w byteWriter
+	w.i64(res.DrawID)
+	if res.Error {
+		w.u8(1)
+	} else {
+		w.u8(0)
+	}
+	w.str(res.Message)
+	recordBytes := res.RecordBytes
+	if recordBytes == 0 {
+		recordBytes = outputVertexBytesTextured
+	}
+	w.u8(recordBytes)
+	w.i32(int32(len(res.Entries)))
+	for _, e := range res.Entries {
+		w.u8(e.Status)
+		w.i32(e.VertexStart)
+		w.i32(e.VertexCount)
+		w.str(e.Message)
+	}
+	w.i32(int32(len(res.VertexData)))
+	w.bytes(res.VertexData)
+	return w.buf.Bytes()
+}
+
+func decodeBatchResponse(payload []byte) (*DrawBatchResponse, error) {
+	r := byteReader{data: payload}
+	res := &DrawBatchResponse{}
+	var err error
+	if res.DrawID, err = r.i64(); err != nil {
+		return nil, err
+	}
+	errFlag, err := r.u8()
+	if err != nil {
+		return nil, err
+	}
+	res.Error = errFlag != 0
+	if res.Message, err = r.str(1024 * 1024); err != nil {
+		return nil, err
+	}
+	rb, err := r.u8()
+	if err != nil {
+		return nil, err
+	}
+	res.RecordBytes = rb
+	if rb != outputVertexBytesTextured && rb != outputVertexBytesUntextured {
+		return nil, fmt.Errorf("bad batch record size %d", rb)
+	}
+	ec, err := r.i32()
+	if err != nil {
+		return nil, err
+	}
+	if ec < 0 || ec > 100000 {
+		return nil, fmt.Errorf("invalid batch result entry count %d", ec)
+	}
+	res.Entries = make([]BatchEntryResult, ec)
+	for i := range res.Entries {
+		e := &res.Entries[i]
+		status, e1 := r.u8()
+		if e1 != nil {
+			return nil, e1
+		}
+		if status > statusError {
+			return nil, fmt.Errorf("invalid batch entry status %d", status)
+		}
+		e.Status = status
+		if e.VertexStart, err = r.i32(); err != nil {
+			return nil, err
+		}
+		if e.VertexCount, err = r.i32(); err != nil {
+			return nil, err
+		}
+		if e.Message, err = r.str(1024 * 1024); err != nil {
+			return nil, err
+		}
+	}
+	if res.VertexData, err = r.blob(128 * 1024 * 1024); err != nil {
+		return nil, err
+	}
+	if r.remaining() != 0 {
+		return nil, errors.New("trailing bytes in batch response")
+	}
+	if !res.Error {
+		if len(res.VertexData)%int(rb) != 0 {
+			return nil, errors.New("bad batch vertex data length")
+		}
+		total := int32(len(res.VertexData) / int(rb))
+		for _, e := range res.Entries {
+			if e.VertexStart < 0 || e.VertexCount < 0 || e.VertexStart+e.VertexCount > total {
+				return nil, errors.New("batch entry range outside vertex data")
+			}
+		}
+	}
+	return res, nil
 }
