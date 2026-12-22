@@ -175,8 +175,8 @@ public final class LocalTerrainRenderer {
      * Tries to queue one static chunk mesh for the local compact batch. Returns
      * false to keep the stock VertexBuffer bind and draw for this chunk.
      */
-    static boolean enqueue(VertexBuffer buffer, MeshSnapshot snapshot, float ox, float oy, float oz) {
-        if (!layerActive || !RemoteEngine.get().localTerrainEnabled()) {
+    static boolean enqueue(VertexBuffer buffer, float ox, float oy, float oz) {
+        if (!layerActive) {
             return false;
         }
         try {
@@ -190,15 +190,11 @@ public final class LocalTerrainRenderer {
             int sectionY = (int) Math.round(originY / 16.0D);
             int sectionZ = (int) Math.round(originZ / 16.0D);
 
-            int rx = TerrainRegionMath.regionCoord(sectionX, TerrainRegionMath.REGION_SECTIONS_X);
-            int ry = TerrainRegionMath.regionCoord(sectionY, TerrainRegionMath.REGION_SECTIONS_Y);
-            int rz = TerrainRegionMath.regionCoord(sectionZ, TerrainRegionMath.REGION_SECTIONS_Z);
-            RegionKey key = new RegionKey(layerId, rx, ry, rz);
-            int sectionIndex = TerrainRegionMath.sectionIndex(sectionX, sectionY, sectionZ);
-
+            // Frame cache hit: no RegionKey allocation on the hot path.
             ChunkEntry existing = ENTRIES.get(buffer);
             if (existing != null && existing.revision == revision && existing.layerId == layerId
-                    && existing.sectionIndex == sectionIndex && existing.regionKey.equals(key)) {
+                    && existing.sectionX == sectionX && existing.sectionY == sectionY
+                    && existing.sectionZ == sectionZ) {
                 QUEUE.add(existing);
                 return true;
             }
@@ -206,18 +202,17 @@ public final class LocalTerrainRenderer {
                 removeEntry(buffer, existing);
             }
 
-            ProtocolElements elements = ProtocolElements.of(snapshot);
-            if (!TerrainVertexCodec.supports(elements.array, snapshot.vertexStride, snapshot.vertexCount,
-                    snapshot.vertexData, snapshot.primitiveMode, snapshot.explicitIndexCount)) {
+            LocalTerrainMesh mesh = remote.lanrender$localTerrainMesh();
+            if (mesh == null) {
                 return false;
             }
-            byte[] compact = TerrainVertexCodec.compress(elements.array, snapshot.vertexStride,
-                    snapshot.vertexCount, snapshot.vertexData, sectionIndex);
-            if (compact == null) {
-                return false;
-            }
+            int vertexCount = mesh.vertexCount;
+            int rx = TerrainRegionMath.regionCoord(sectionX, TerrainRegionMath.REGION_SECTIONS_X);
+            int ry = TerrainRegionMath.regionCoord(sectionY, TerrainRegionMath.REGION_SECTIONS_Y);
+            int rz = TerrainRegionMath.regionCoord(sectionZ, TerrainRegionMath.REGION_SECTIONS_Z);
+            RegionKey key = new RegionKey(layerId, rx, ry, rz);
+            int sectionIndex = TerrainRegionMath.sectionIndex(sectionX, sectionY, sectionZ);
 
-            int vertexCount = snapshot.vertexCount;
             Region region = REGIONS.get(key);
             if (region == null) {
                 region = new Region(key);
@@ -229,7 +224,7 @@ public final class LocalTerrainRenderer {
                 return false;
             }
             try {
-                uploadPageData(allocation.page, compact, allocation.startVertex);
+                uploadPageData(allocation.page, mesh.data, allocation.startVertex, sectionIndex);
             } catch (Throwable t) {
                 allocation.page.release(allocation.startVertex, vertexCount);
                 cleanupEmptyPage(allocation.page);
@@ -240,6 +235,7 @@ public final class LocalTerrainRenderer {
                     sectionX, sectionY, sectionZ, key, allocation.page, allocation.startVertex,
                     vertexCount / 4);
             ENTRIES.put(buffer, entry);
+            remote.lanrender$setLocalTerrainMesh(null);
             QUEUE.add(entry);
             return true;
         } catch (Throwable t) {
@@ -322,7 +318,7 @@ public final class LocalTerrainRenderer {
                 GL20.glUniform4f(locFogColor, fogColor[0], fogColor[1], fogColor[2], fogColor[3]);
                 FogShape fogShape = RenderSystem.getShaderFogShape();
                 GL20.glUniform1i(locFogShape, fogShape == null ? 0 : fogShape.getIndex());
-                GL20.glUniform1f(locAlphaCutoff, layerId == 1 ? 0.1F : (layerId == 2 ? 0.5F : 0.0F));
+                GL20.glUniform1f(locAlphaCutoff, layerId == 1 ? 0.1F : (layerId == 2 ? 0.5F : 2.0F));
 
                 for (Page page : TOUCHED_PAGES) {
                     int count = page.frameEntries.size();
@@ -485,7 +481,11 @@ public final class LocalTerrainRenderer {
         return indices;
     }
 
-    private static void uploadPageData(Page page, byte[] compact, int startVertex) {
+    private static void uploadPageData(Page page, byte[] compact, int startVertex, int sectionIndex) {
+        byte sectionByte = (byte) sectionIndex;
+        for (int offset = 18; offset < compact.length; offset += VERTEX_BYTES) {
+            compact[offset] = sectionByte;
+        }
         if (uploadScratch == null || uploadScratch.capacity() < compact.length) {
             uploadScratch = BufferUtils.createByteBuffer(Math.max(MAX_PAGE_BYTES, compact.length));
         }
@@ -616,24 +616,6 @@ public final class LocalTerrainRenderer {
         if (now - lastErrorLogMs >= 10_000L) {
             lastErrorLogMs = now;
             LanRenderMod.LOGGER.warn("Local terrain optimiser failed during {}: {} (using stock draws)", what, t.toString());
-        }
-    }
-
-    /** Avoids a List.toArray allocation per newly seen chunk. */
-    private static final class ProtocolElements {
-        private static final dev.lanrender.protocol.Protocol.Element[] EMPTY =
-                new dev.lanrender.protocol.Protocol.Element[0];
-        final dev.lanrender.protocol.Protocol.Element[] array;
-
-        private ProtocolElements(dev.lanrender.protocol.Protocol.Element[] array) {
-            this.array = array;
-        }
-
-        static ProtocolElements of(MeshSnapshot snapshot) {
-            if (snapshot == null || snapshot.elements == null || snapshot.elements.isEmpty()) {
-                return new ProtocolElements(EMPTY);
-            }
-            return new ProtocolElements(snapshot.elements.toArray(EMPTY));
         }
     }
 
@@ -819,7 +801,7 @@ public final class LocalTerrainRenderer {
 
             void main() {
                 vec4 color = texture(Sampler0, texCoord0) * vertexColor * ColorModulator;
-                if (AlphaCutoff > 0.0 && color.a < AlphaCutoff) {
+                if (AlphaCutoff >= 0.0 && color.a < AlphaCutoff) {
                     discard;
                 }
                 if (vertexDistance <= FogStart) {
