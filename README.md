@@ -31,6 +31,18 @@ What was checked in the build environment (Lubuntu VM, no display):
   test that uploads a chunk mesh inline, reuses the cached mesh without inline
   data, receives compact 16-byte records with response compression off, and
   gets a `mesh missing` entry for an unknown revision.
+- The offline Prism package tool builds and its 5 Go unit tests pass
+  (`cd prism-offline && go test ./...`). A full package build ran on this VM:
+  183 library files and 3890 asset objects were downloaded and checked, the
+  official NeoForge installer ran headless, and `prism-pack.tar` was created
+  (4080 files, 1040 MiB). The served `install-a8.sh` installed the package into
+  a fake Prism data folder on this VM; the installed file list matched the tar
+  and the installed Java runtime reported 21.0.13.1.
+- Starting ForgeWrapper from that installed layout, with the bundled Java 21
+  runtime, the installed libraries and dead HTTP/HTTPS proxies, gave
+  `Cache Hit!` for all six NeoForge processors and started ModLauncher 11.0.5.
+  It then stopped at `glfwInit failed` because this VM has no display. This
+  shows that the first launch needs no downloads up to window creation.
 
 What was **not** checked:
 
@@ -38,6 +50,13 @@ What was **not** checked:
   application, in-game rendering, fast-path GL calls, visuals and performance
   are unverified. Run it on the real client and check `logs/latest.log` and the
   screen.
+- Prism Launcher itself was not installed or opened in this environment, and
+  the offline installer was not run on the real A8. The package server and
+  install script ran on this Linux VM. `prism-offline.exe` was cross-compiled
+  for Windows but was not run on Windows.
+- The offline launch stopped at window creation on the VM, so Minecraft
+  loading after that point and in-game behavior with LanRender remain
+  unverified.
 - No FPS or timing benchmark was run on an A8-6410 or on the receiver PC.
 
 ## Requirements
@@ -110,6 +129,78 @@ You can skip editing the file by passing JVM properties in the launcher:
 | `immediateMinVertices` | `4096` | Immediate-mode draws with fewer vertices stay on the local GPU, avoiding a network round trip for small entity, particle and GUI batches. |
 
 Keys missing from an existing file take their default values.
+
+## Offline Prism package for the A8 PC
+
+Prism Launcher downloads game files over HTTPS and checks their hashes, so a
+plain LAN file server cannot answer Prism's download requests directly. Instead,
+`prism-offline` builds the full set of files on the laptop and serves one
+package to the A8. The A8 installer copies those files into the Prism data
+folder and adds a ready-to-use instance. Prism then needs no downloads and no
+internet access.
+
+The package contains:
+
+- Libraries for Minecraft 1.21.1, LWJGL 3.3.3 and NeoForge 21.1.268, plus the
+  patched client jars and mappings that the official NeoForge installer creates.
+- The Minecraft 1.21.1 asset index and all 3890 asset objects.
+- A Java 21 runtime for Linux x64 (Eclipse Temurin JRE) for the A8.
+- The `LanRender-1.21.1` instance: `mmc-pack.json`, local component patches,
+  `lanrender-0.2.0.jar` and a `config/lanrender.json` with the receiver address
+  and token.
+
+### Steps
+
+1. On the Windows laptop, put these files in one folder: `prism-offline.exe`,
+   `run-prism-offline.bat` and `lanrender-0.2.0.jar`. The laptop needs internet
+   access for the first run. Double-click `run-prism-offline.bat`. It downloads
+   about 1.1 GB from Mojang, NeoForge and Adoptium, checks every file, builds
+   `prism-pack\prism-pack.tar` (about 1.04 GB), then serves it. The first build
+   takes a few minutes; later runs reuse the package. If Windows Firewall asks,
+   allow the app on private networks (TCP port 25571).
+2. On the A8 (same LAN), close Prism Launcher and run these commands in a
+   terminal, with the IP address shown by the laptop window:
+
+   ```bash
+   curl -fsSL http://192.168.1.50:25571/install-a8.sh -o install-a8.sh
+   bash install-a8.sh
+   ```
+
+   The script finds the Prism data folder (or use `--prism-dir`), downloads the
+   package over LAN, installs the libraries, assets, Java runtime and instance,
+   and writes `receiverHost` and `token` into `config/lanrender.json`. Options:
+   `--host <laptop-ip>`, `--token <token>`, `--server <url>`, `--prism-dir
+   <path>`, `--replace-instance`, `--keep-cache`. Keep the laptop server
+   running until the download ends.
+3. On the laptop, stop the package server (Ctrl+C), then start
+   `run-receiver.bat` with the same token (default `change-me`).
+4. On the A8, start Prism Launcher, select `LAN Render 1.21.1`, open Launch and
+   click **Launch Offline**, then open a single-player world.
+
+To set a different token or receiver address for the A8, start the tool
+manually:
+
+```bat
+prism-offline.exe run -token my-secret -host 192.168.1.50
+prism-offline.exe serve -token my-secret
+prism-offline.exe build -mod lanrender-0.2.0.jar
+```
+
+The server prints the exact URL to use on the A8. TCP port 25571 is used for
+the package server; port 25570 is the render receiver. `serve` needs no
+internet access. Run `prism-offline.exe help` for all flags.
+
+Notes:
+
+- The first build needs internet on the laptop. On the A8, no internet is
+  needed; the package and script come from the laptop.
+- The package is an uncompressed tar file of about 1.04 GB. During install the
+  A8 cache holds the archive and unpacked files, so allow about 2.2 GB free.
+- Do not run the A8 installer while Prism is open. A second run keeps the
+  existing instance unless `--replace-instance` is given; that flag deletes the
+  instance folder, including its worlds and settings.
+- If the A8 cannot reach the printed IP, run `prism-offline.exe serve -host <ip>`
+  with the laptop's LAN IP, allow the port in Windows Firewall, and try again.
 
 ## Design for a weak sender CPU (A8-6410) and a fast receiver
 
@@ -289,10 +380,34 @@ The mod jar is written to `mod/build/libs/lanrender-0.2.0.jar`. The JUnit tests
 `receiver/dist/lanrender-receiver`; build the receiver first or that test is
 skipped.
 
+### Offline Prism package tool
+
+Go 1.22 or newer is required. The tool has no third-party Go dependencies.
+
+```bash
+cd prism-offline
+./build.sh       # tests, then builds dist/prism-offline and .exe
+```
+
+Windows 11 (Go 1.22+ in PATH):
+
+```bat
+cd prism-offline
+build-windows.bat
+```
+
+For delivery, `prism-offline.exe`, `prism-offline`, `run-prism-offline.bat` and
+`lanrender-0.2.0.jar` are copied to the local `release/` folder; `release/` is
+not stored in git. The package (`prism-pack/prism-pack.tar`, about 1.04 GB) is
+built on the laptop by `prism-offline build` or `prism-offline run` and is not
+stored in git either.
+
 ## Repository layout
 
 - `mod/` - NeoForge 1.21.1 mod (Java 21, ModDevGradle 2.0.150).
 - `receiver/` - Go receiver app, tests, and build scripts.
+- `prism-offline/` - Go builder and LAN server that make an offline Prism
+  package for the A8 PC, plus the A8 install script template.
 - `docs/PROTOCOL.md` - TCP wire protocol (version 2).
 - `LICENSE` - MIT.
 
