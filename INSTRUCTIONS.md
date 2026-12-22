@@ -22,6 +22,7 @@ Windows 11 PC (while playing). All machines must be on the same LAN or Wi-Fi.
 | Goal | Go to |
 | --- | --- |
 | Lubuntu laptop needs an offline Prism instance; Windows 11 PC has no internet | [Part 1](#part-1---offline-setup-with-the-android-kit) |
+| Start from the kit ZIP on the Lubuntu laptop without the Windows 11 PC | [Part 1b](#part-1b---install-from-the-kit-zip-without-the-windows-pc) |
 | Windows 11 PC has internet; build and serve the package there | [Part 2](#part-2---build-and-serve-on-the-windows-11-pc) |
 | Add the mod to an existing instance on the Lubuntu laptop | [Part 3](#part-3---manual-mod-and-receiver-setup) |
 | Play without the receiver | [Standalone mode](#standalone-mode) |
@@ -180,6 +181,44 @@ finished chunk mesh from it and draws it.
 Keep `run-receiver.bat` running on the Windows 11 PC. When connected,
 `logs/latest.log` on the Lubuntu laptop shows
 `Connected to LAN render receiver at <windows-pc-ip>:25570`.
+
+---
+
+## Part 1b - Install from the kit ZIP without the Windows PC
+
+Use this to test the offline instance on the Lubuntu laptop when the Windows 11
+PC is not available. The kit ZIP already has everything Prism needs. The local
+installer script does the same steps as the installer from Part 1, but reads
+`prism-pack.tar` from disk instead of downloading it.
+
+1. Get `install-local.sh` from the repository (`prism-offline/install-local.sh`)
+   or from the local `release/` folder. Copy it to the Lubuntu laptop with the
+   kit ZIP (USB cable or drive).
+2. Unzip `lanrender-offline-kit.zip` on the Lubuntu laptop and put
+   `install-local.sh` in the `lanrender-offline` folder.
+3. Close Prism Launcher. Open a terminal in that folder and run:
+
+   ```bash
+   bash install-local.sh
+   ```
+
+   If Prism is in a non-standard folder, add
+   `--prism-dir /path/to/PrismLauncher`. If the instance already exists, add
+   `--replace-instance`.
+4. The script copies the libraries and assets into Prism, extracts the bundled
+   Java 21, builds the patched NeoForge client files with the five offline
+   processors, and creates the **LAN Render 1.21.1** instance. It sets
+   `"enabled": false` in `config/lanrender.json`, so the game renders locally
+   and makes no receiver connection attempts.
+5. Start Prism Launcher, select **LAN Render 1.21.1**, open Launch, click
+   **Launch Offline**, and open a single-player world.
+
+No internet and no Windows 11 PC are needed for this test. The mod uses normal
+local Minecraft rendering while `enabled` is false. To use LAN offload later,
+start the receiver on the Windows 11 PC and set `"enabled": true` and
+`receiverHost` to the Windows 11 PC address in
+`instances/LanRender-1.21.1/minecraft/config/lanrender.json`, or rerun the
+script with `--replace-instance --host <windows-pc-ip>`.
 
 ---
 
