@@ -146,7 +146,7 @@ public class KitService extends Service {
             finalNotification = new Notification.Builder(this, CHANNEL_ID)
                     .setSmallIcon(android.R.drawable.stat_sys_download_done)
                     .setContentTitle("Kit ZIP saved")
-                    .setContentText("Copy it to the Windows 11 PC, unzip it and run START-HERE.bat.")
+                    .setContentText("Copy it to the Windows 11 PC, unzip it, run START-HERE.bat, then use its one-line pairing command.")
                     .setContentIntent(contentIntent())
                     .setAutoCancel(true)
                     .build();

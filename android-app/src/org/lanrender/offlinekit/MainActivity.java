@@ -88,7 +88,7 @@ public class MainActivity extends Activity {
                 + "1. Tap Create kit ZIP and choose a place, for example Downloads.\n"
                 + "2. Keep Wi-Fi on and keep this app open or in the background until the ZIP is saved.\n"
                 + "3. Copy the ZIP to the Windows 11 PC, unzip it, then double-click START-HERE.bat.\n"
-                + "4. On the Lubuntu laptop (A8), run the two commands shown in the Windows 11 PC window.\n\n"
+                + "4. On the Lubuntu laptop (A8), run the one-line pairing command shown in the Windows 11 PC window.\n\n"
                 + "The ZIP holds the offline Prism package for the Lubuntu laptop, the Windows package server, the LanRender receiver and the mod. The Lubuntu laptop needs no internet. It builds the last few NeoForge files locally with Java 21.");
         intro.setTextSize(14);
         intro.setTextColor(Color.parseColor("#263238"));
@@ -259,7 +259,7 @@ public class MainActivity extends Activity {
                 detailView.setText("Copy lanrender-offline-kit.zip to the Windows 11 PC.\n\n"
                         + "1. Unzip the whole ZIP.\n"
                         + "2. Double-click START-HERE.bat and keep the window open.\n"
-                        + "3. On the Lubuntu laptop (A8, same LAN), run the two commands shown in the Windows 11 PC window.\n\n"
+                        + "3. On the Lubuntu laptop (A8, same LAN), run the one-line pairing command shown in the Windows 11 PC window.\n\n"
                         + "The Lubuntu laptop needs no internet. README.txt in the ZIP has the full steps.");
             } else {
                 statusView.setText("Kit ZIP was not created.");
