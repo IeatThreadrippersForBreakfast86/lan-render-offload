@@ -125,8 +125,7 @@ terrain shaders.
   turns the arena engine off for the session and logs a warning once per
   10 seconds. Chunks already uploaded to an arena draw with the stock VBO
   after that until they are rebuilt, and new uploads use the classic engine
-  when `terrainEngine` is `"arena"`. If the arena `next` path is unavailable,
-  the classic engine handles new uploads and old chunks stay on stock draws.
+  when `terrainEngine` is `"arena"`.
 - The current GL program, VAO and active texture unit are saved and restored
   around the arena draw.
 - Vanilla still receives its normal `VertexBuffer.upload`; the compact copy is
