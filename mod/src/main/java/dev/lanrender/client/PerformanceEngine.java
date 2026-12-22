@@ -1,8 +1,12 @@
 package dev.lanrender.client;
 
+import com.mojang.blaze3d.systems.RenderSystem;
 import dev.lanrender.LanRenderConfig;
 import dev.lanrender.LanRenderMod;
+import dev.lanrender.net.RemoteEngine;
 import net.minecraft.client.Minecraft;
+
+import java.util.Locale;
 
 /**
  * LanRender custom local engine controls frame work so the A8-6410 stays
@@ -17,6 +21,9 @@ import net.minecraft.client.Minecraft;
  *   frame. A chunk that waits keeps its normal Minecraft VBO and draws with
  *   the stock path for that frame, so the picture is unchanged. When frames
  *   get slow, the budget shrinks to avoid upload spikes.</li>
+ *   <li>Optional A/B timing mode alternates 10 seconds of the custom terrain
+ *   engine with 10 seconds of the stock terrain path and writes frame-time
+ *   summaries to the log.</li>
  * </ul>
  */
 public final class PerformanceEngine {
@@ -24,10 +31,15 @@ public final class PerformanceEngine {
     private static final long SLOW_FRAME_NS = 22_000_000L;
     private static final long VERY_SLOW_FRAME_NS = 33_000_000L;
     private static final long LOG_INTERVAL_MS = 60_000L;
+    private static final long AB_PHASE_NANOS = 10_000_000_000L;
+    private static final long AB_MIN_FRAME_NANOS = 1_000_000L;
+    private static final long AB_MAX_FRAME_NANOS = 1_000_000_000L;
 
     private static volatile boolean backgroundThrottle = true;
     private static volatile boolean adaptiveUploadBudget = true;
     private static volatile int maxUploadBytesPerFrame = 2 * 1024 * 1024;
+    private static volatile boolean abTiming;
+    private static volatile boolean abCustomPhase = true;
 
     private static long averageFrameNanos = 16_666_667L;
     private static long frameStartNanos;
@@ -37,6 +49,17 @@ public final class PerformanceEngine {
     private static boolean skippingBackground;
     private static long lastThrottleLogMs;
 
+    private static long abLastFrameStartNanos;
+    private static long abPhaseActiveNanos;
+    private static int abPhaseFrames;
+    private static long abPhaseSumNanos;
+    private static long abPhaseMinNanos;
+    private static long abPhaseMaxNanos;
+    private static int abCustomFrames;
+    private static long abCustomSumNanos;
+    private static int abStockFrames;
+    private static long abStockSumNanos;
+
     private PerformanceEngine() {
     }
 
@@ -44,6 +67,13 @@ public final class PerformanceEngine {
         backgroundThrottle = config.backgroundThrottle;
         adaptiveUploadBudget = config.adaptiveUploadBudget;
         maxUploadBytesPerFrame = Math.max(64, config.uploadBudgetKiB) * 1024;
+        abTiming = config.abTiming && RemoteEngine.get().localTerrainEnabled();
+        resetAbTiming();
+        if (config.abTiming && !abTiming) {
+            LanRenderMod.LOGGER.warn("A/B timing needs local terrain mode (enabled=false, localOptimizations=true, localTerrainBatching=true, no Sodium/Embeddium). A/B timing is off.");
+        } else if (abTiming) {
+            LanRenderMod.LOGGER.info("A/B timing mode on: alternates 10 s custom engine and 10 s stock terrain, then logs frame times");
+        }
     }
 
     public static boolean backgroundThrottle() {
@@ -61,10 +91,114 @@ public final class PerformanceEngine {
     /** Called at the start of LevelRenderer.renderLevel. */
     public static void beginFrame() {
         skippingBackground = false;
-        frameStartNanos = System.nanoTime();
+        long now = System.nanoTime();
+        if (abTiming) {
+            recordAbFrameStart(now);
+        }
+        frameStartNanos = now;
         frameActive = true;
         uploadBytesThisFrame = 0;
         uploadsThisFrame = 0;
+    }
+
+    /** True when the custom terrain renderer may draw this frame. */
+    public static boolean customTerrainActive() {
+        return !abTiming || abCustomPhase;
+    }
+
+    /** Clears A/B phase counters and starts again with the custom engine. */
+    public static void resetAbTiming() {
+        abCustomPhase = true;
+        abLastFrameStartNanos = 0L;
+        abPhaseActiveNanos = 0L;
+        abPhaseFrames = 0;
+        abPhaseSumNanos = 0L;
+        abPhaseMinNanos = 0L;
+        abPhaseMaxNanos = 0L;
+        abCustomFrames = 0;
+        abCustomSumNanos = 0L;
+        abStockFrames = 0;
+        abStockSumNanos = 0L;
+    }
+
+    /** Resets A/B counters on the render thread, for example when a world loads. */
+    public static void requestResetAbTiming() {
+        if (RenderSystem.isOnRenderThread()) {
+            resetAbTiming();
+        } else {
+            RenderSystem.recordRenderCall(PerformanceEngine::resetAbTiming);
+        }
+    }
+
+    private static void recordAbFrameStart(long now) {
+        if (abLastFrameStartNanos != 0L) {
+            long interval = now - abLastFrameStartNanos;
+            if (interval >= AB_MIN_FRAME_NANOS && interval < AB_MAX_FRAME_NANOS) {
+                abPhaseFrames++;
+                abPhaseSumNanos += interval;
+                if (abPhaseMinNanos == 0L || interval < abPhaseMinNanos) {
+                    abPhaseMinNanos = interval;
+                }
+                if (interval > abPhaseMaxNanos) {
+                    abPhaseMaxNanos = interval;
+                }
+                abPhaseActiveNanos += interval;
+                if (abPhaseActiveNanos >= AB_PHASE_NANOS) {
+                    finishAbPhase();
+                }
+            }
+        }
+        abLastFrameStartNanos = now;
+    }
+
+    private static void finishAbPhase() {
+        if (abPhaseFrames > 0) {
+            boolean custom = abCustomPhase;
+            String phaseName = custom ? "custom engine" : "stock terrain";
+            LanRenderMod.LOGGER.info("A/B timing {}: {} frames, avg {} ms, min {} ms, max {} ms",
+                    phaseName, abPhaseFrames, formatMillis(abPhaseSumNanos / (double) abPhaseFrames),
+                    formatNanos(abPhaseMinNanos), formatNanos(abPhaseMaxNanos));
+            if (custom) {
+                abCustomFrames += abPhaseFrames;
+                abCustomSumNanos += abPhaseSumNanos;
+            } else {
+                abStockFrames += abPhaseFrames;
+                abStockSumNanos += abPhaseSumNanos;
+            }
+            if (abCustomFrames > 0 && abStockFrames > 0) {
+                double customAvg = abCustomSumNanos / (double) abCustomFrames;
+                double stockAvg = abStockSumNanos / (double) abStockFrames;
+                double diff = stockAvg - customAvg;
+                String verdict;
+                if (diff >= 0.0D) {
+                    double pct = stockAvg > 0.0D ? diff / stockAvg * 100.0D : 0.0D;
+                    verdict = "custom is " + formatMillis(diff) + " ms lower (" + formatNumber(pct) + "% lower)";
+                } else {
+                    double pct = stockAvg > 0.0D ? -diff / stockAvg * 100.0D : 0.0D;
+                    verdict = "custom is " + formatMillis(-diff) + " ms higher (" + formatNumber(pct) + "% higher)";
+                }
+                LanRenderMod.LOGGER.info("A/B summary: custom {} ms vs stock {} ms; {} over {} custom and {} stock frames",
+                        formatMillis(customAvg), formatMillis(stockAvg), verdict, abCustomFrames, abStockFrames);
+            }
+        }
+        abCustomPhase = !abCustomPhase;
+        abPhaseActiveNanos = 0L;
+        abPhaseFrames = 0;
+        abPhaseSumNanos = 0L;
+        abPhaseMinNanos = 0L;
+        abPhaseMaxNanos = 0L;
+    }
+
+    private static String formatNanos(long nanos) {
+        return formatMillis((double) nanos);
+    }
+
+    private static String formatMillis(double nanos) {
+        return formatNumber(nanos / 1_000_000.0D);
+    }
+
+    private static String formatNumber(double value) {
+        return String.format(Locale.ROOT, "%.2f", value);
     }
 
     /** Called at the normal return of LevelRenderer.renderLevel. */
@@ -156,5 +290,9 @@ public final class PerformanceEngine {
 
     public static double averageFrameMillis() {
         return averageFrameNanos / 1_000_000.0D;
+    }
+
+    public static boolean abTimingEnabled() {
+        return abTiming;
     }
 }

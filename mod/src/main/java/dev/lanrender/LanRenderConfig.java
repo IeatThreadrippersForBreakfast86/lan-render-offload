@@ -39,6 +39,8 @@ public final class LanRenderConfig {
     public boolean adaptiveUploadBudget = true;
     /** Base compact terrain bytes uploaded to GPU pages per frame (KiB). */
     public int uploadBudgetKiB = 2048;
+    /** Alternate 10 s of custom terrain and 10 s of stock terrain, then log frame times (local mode only). */
+    public boolean abTiming = false;
 
     public static LanRenderConfig load(Path configDir) {
         Path file = configDir.resolve("lanrender.json");

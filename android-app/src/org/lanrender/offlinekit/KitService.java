@@ -94,8 +94,8 @@ public class KitService extends Service {
                 throw new IOException("Cannot create the temp folder");
             }
             long free = tmpDir.getUsableSpace();
-            if (free > 0 && free < 512L * 1024L * 1024L) {
-                throw new IOException("Not enough free app storage (" + (free >> 20) + " MiB). Free at least 512 MiB and try again.");
+            if (free > 0 && free < 400L * 1024L * 1024L) {
+                throw new IOException("Not enough free app storage (" + (free >> 20) + " MiB). Free at least 400 MiB and try again.");
             }
             ContentResolver cr = getContentResolver();
             OutputStream raw = cr.openOutputStream(uri, "w");
