@@ -21,6 +21,7 @@ Windows 11 PC (while playing). All machines must be on the same LAN or Wi-Fi.
 
 | Goal | Go to |
 | --- | --- |
+| Windows 11 PC has internet; make the kit ZIP and run everything | [Quick start](#quick-start-on-windows-11-pc-with-internet) |
 | Lubuntu laptop needs an offline Prism instance; Windows 11 PC has no internet | [Part 1](#part-1---offline-setup-with-the-android-kit) |
 | Start from the kit ZIP on the Lubuntu laptop without the Windows 11 PC | [Part 1b](#part-1b---install-from-the-kit-zip-without-the-windows-pc) |
 | Windows 11 PC has internet; build and serve the package there | [Part 2](#part-2---build-and-serve-on-the-windows-11-pc) |
@@ -29,6 +30,48 @@ Windows 11 PC (while playing). All machines must be on the same LAN or Wi-Fi.
 | Run the A8 with the custom local engine | [Custom local engine](#custom-local-engine) |
 | Build from source | [Part 4](#part-4---build-from-source) |
 | Flags, errors, firewall | [Part 5](#part-5---reference), [Part 6](#part-6---troubleshooting) |
+
+---
+
+## Quick start on Windows 11 PC (with internet)
+
+Use this when the Windows 11 PC has internet. The PC makes the kit ZIP, serves
+the Prism package, and runs the render receiver. The Lubuntu laptop (A8) needs
+no internet.
+
+1. Get the latest files in one folder on the Windows 11 PC: the repository, or
+   `release/` with `prism-offline.exe`, `lanrender-receiver.exe` and
+   `lanrender-0.2.0.jar`. The latest mod jar is `release/lanrender-0.2.0.jar`.
+2. Double-click `MAKE-KIT-ZIP.bat` in the repository root or in the release
+   folder. It runs `prism-offline.exe build` and downloads about 1.2 GB the
+   first time. It writes `lanrender-offline-kit.zip` next to the script. The
+   ZIP contains `prism-pack.tar` with the latest LanRender jar, the Prism
+   profile files, `install-local.sh`, `lanrender-0.2.0.jar`,
+   `START-HERE.bat`, `run-receiver.bat`, `prism-offline.exe` and
+   `lanrender-receiver.exe`. If PowerShell cannot make the ZIP, the script
+   tries the built-in Windows `tar.exe`.
+3. Unzip `lanrender-offline-kit.zip` on the Windows 11 PC. Open the
+   `lanrender-offline` folder and double-click `START-HERE.bat`. Allow private
+   network access if Windows Firewall asks. Keep this window open.
+4. On the Lubuntu laptop, close Prism Launcher and run the install line shown
+   in the `START-HERE.bat` window, for example:
+   `curl -fsSL http://192.168.1.50:25571/install-a8.sh -o install-a8.sh && bash install-a8.sh`
+   This installs and pairs the instance. For an existing instance, use the
+   `--pair-only` line instead. No download or reinstall occurs with
+   `--pair-only`.
+5. To install without the Windows PC, copy the unzipped `lanrender-offline`
+   folder to the Lubuntu laptop and run `bash install-local.sh`. Add
+   `--host 192.168.1.50 --token change-me` to install in offload mode. Add
+   `--replace-instance` to replace an existing instance.
+6. Start Prism Launcher on the Lubuntu laptop, select **LAN Render 1.21.1**,
+   open Launch and click **Launch Offline**, then open a single-player world.
+   Check `logs/latest.log` for
+   `Connected to LAN render receiver at <windows-pc-ip>:25570`.
+7. In Minecraft, open **Mods**, select **LAN Render Offload**, and click
+   **Config** to change the mod settings in the game. Click **Save** to apply.
+8. For later sessions, double-click `START-HERE.bat` on the Windows 11 PC and
+   start the instance on the Lubuntu laptop. If the PC address changed, run the
+   `--pair-only` line again.
 
 ---
 
@@ -72,14 +115,16 @@ SHA-256. On failure or cancel the partial ZIP is deleted; tap **Create kit ZIP
 again** to retry. The phone needs about 1 GB free for the ZIP plus about
 150 MB temp space (minimum 400 MiB free in its temp area to start).
 
-The ZIP contains the Windows kit files and the Prism package for the Lubuntu
-laptop:
+The ZIP contains the Windows kit files, the Prism package and the local
+profile installer for the Lubuntu laptop:
 
 ```
 lanrender-offline/
   START-HERE.bat
   README.txt
   run-receiver.bat
+  install-local.sh
+  lanrender-0.2.0.jar
   lanrender-receiver.exe
   prism-offline.exe
   prism-pack.tar
@@ -162,7 +207,7 @@ Installer options:
 | `--local-engine` | Run the custom local engine: set `enabled: false` in the config. No receiver is needed. |
 | `-h`, `--help` | Show help. |
 
-Allow about 3 GB free on the Lubuntu laptop during install.
+Allow about 4 GB free on the Lubuntu laptop during install.
 
 #### Pair an existing instance without a reinstall
 
@@ -190,9 +235,10 @@ Worlds are not touched.
 Use `bash install-a8.sh --local-engine` for local play without the Windows 11
 PC. The installer writes `"enabled": false`, `"localOptimizations": true`,
 `"localTerrainBatching": true`, `"backgroundThrottle": true`,
-`"adaptiveUploadBudget": true` and `"uploadBudgetKiB": 2048`, and writes tuned
-G1GC `JvmArgs` to `instance.cfg`. It does not install Sodium or support mods,
-lower video settings or force a heap size.
+`"adaptiveUploadBudget": true`, `"terrainEngine": "arena"` and
+`"uploadBudgetKiB": 2048`, and writes tuned G1GC `JvmArgs` to `instance.cfg`.
+It does not install Sodium or support mods, lower video settings or force a
+heap size.
 
 LanRender itself draws supported terrain with the default arena engine:
 16-byte compact vertices, 8 x 4 x 8 section regions, one growable arena per
@@ -256,11 +302,11 @@ PC is not available. The kit ZIP already has everything Prism needs. The local
 installer script does the same steps as the installer from Part 1, but reads
 `prism-pack.tar` from disk instead of downloading it.
 
-1. Get `install-local.sh` from the repository (`prism-offline/install-local.sh`)
-   or from the local `release/` folder. Copy it to the Lubuntu laptop with the
-   kit ZIP (USB cable or drive).
-2. Unzip `lanrender-offline-kit.zip` on the Lubuntu laptop and put
-   `install-local.sh` in the `lanrender-offline` folder.
+1. Copy `lanrender-offline-kit.zip` to the Lubuntu laptop (USB cable or drive).
+   The kit ZIP now already contains `install-local.sh` and the latest
+   `lanrender-0.2.0.jar`.
+2. Unzip `lanrender-offline-kit.zip` on the Lubuntu laptop and open the
+   `lanrender-offline` folder.
 3. Close Prism Launcher. Open a terminal in that folder and run:
 
    ```bash
@@ -306,17 +352,19 @@ To pair this instance with the Windows 11 PC later, double-click
 `START-HERE.bat` on the Windows 11 PC and run its `--pair-only` one-line
 command on the Lubuntu laptop. That keeps the instance's worlds and settings.
 You can also edit `enabled` and `receiverHost` in
-`instances/LanRender-1.21.1/minecraft/config/lanrender.json`, or rerun
-`install-local.sh --replace-instance --host <windows-pc-ip>`.
+`instances/LanRender-1.21.1/minecraft/config/lanrender.json`, or use
+**Mods** > **LAN Render Offload** > **Config** in the game.
 
 ---
 
 ## Part 2 - Build and serve on the Windows 11 PC
 
 Use this when the **Windows 11 PC has internet**. The Lubuntu laptop needs no
-internet. Put `prism-offline.exe`, `run-prism-offline.bat` and
-`lanrender-0.2.0.jar` in one folder on the Windows 11 PC and double-click
-`run-prism-offline.bat`. It runs `prism-offline.exe run`:
+internet. To make a fresh kit ZIP with the latest mod, profile installer and
+kit files, run `MAKE-KIT-ZIP.bat` (see [Quick start](#quick-start-on-windows-11-pc-with-internet)).
+Or put `prism-offline.exe`, `run-prism-offline.bat` and `lanrender-0.2.0.jar`
+in one folder on the Windows 11 PC and double-click `run-prism-offline.bat`.
+It runs `prism-offline.exe run`:
 
 1. The first run downloads about 1.1 GB, checks every file, runs the official
    NeoForge installer headless, and packs `prism-pack\prism-pack.tar` (4081
@@ -384,6 +432,9 @@ Instead of editing the file, pass JVM properties:
 where `192.168.1.50` is the Windows 11 PC.
 `-Dlanrender.enabled=false` turns the mod off.
 
+You can also open **Mods**, select **LAN Render Offload**, click **Config**,
+edit the fields, and click **Save**.
+
 ### Custom local engine (manual setup)
 
 For local play without a receiver, keep only `lanrender-0.2.0.jar` in
@@ -421,7 +472,10 @@ or Embeddium.
 | `uploadBudgetKiB` | `2048` | Fast-frame compact terrain upload budget per frame (64 to 65536 KiB). |
 | `abTiming` | `false` | Alternate 10 s of custom terrain and 10 s of stock terrain, then log frame times. Local mode only. |
 
-Missing keys take their defaults. JVM properties `lanrender.host`,
+Missing keys take their defaults. In Minecraft, open **Mods**, select
+**LAN Render Offload**, and click **Config** to edit these values in the game.
+Click **Save** to write `config/lanrender.json` and apply the values. Cancel
+closes the screen without saving. JVM properties `lanrender.host`,
 `lanrender.port`, `lanrender.token` and `lanrender.enabled` override the file.
 Set `localOptimizations` or `localTerrainBatching` to `false` and restart to
 return to pure stock local rendering. When Sodium or Embeddium is installed,
@@ -510,11 +564,11 @@ CI=true ./gradlew test --no-daemon
 ```
 
 On a low-RAM machine `CI=true` skips decompilation. Output:
-`mod/build/libs/lanrender-0.2.0.jar`. There are 27 JUnit tests: 6 classic
+`mod/build/libs/lanrender-0.2.0.jar`. There are 30 JUnit tests: 6 classic
 `TerrainVertexCodecTest` tests, 5 `ArenaAllocatorTest` tests, 8 new arena
-codec and region tests (`ArenaVertexCodecTest`), 5 protocol unit tests and 3
+codec and region tests (`ArenaVertexCodecTest`), 5 protocol unit tests, 3
 live socket tests against `receiver/dist/lanrender-receiver` (build the
-receiver first or those 3 are skipped).
+receiver first or those 3 are skipped), and 3 config read/save tests.
 
 ### Offline Prism package tool
 
@@ -537,7 +591,7 @@ ANDROID_SDK_ROOT=/path/to/android-sdk android-app/build-apk.sh
 Output: `release/lanrender-kit.apk`. The script uses `aapt2`, `javac --release
 8 -parameters`, `d8 --min-api 26`, `zipalign` and `apksigner` with
 `android-app/debug.keystore` (created on first build, ignored by git). Min SDK
-26, target SDK 34, version 1.3.0 (versionCode 4). The app downloads only the
+26, target SDK 34, version 1.4.0 (versionCode 5). The app downloads only the
 game files, Java, mappings and APK kit files. It does not download extra
 performance mods; the custom engine is inside `lanrender-0.2.0.jar`.
 
@@ -553,7 +607,7 @@ java -cp /tmp/kitclasses:json.jar org.lanrender.offlinekit.KitBuilderCli \
   out-kit.zip kitdir tmpdir
 ```
 
-`kitdir` needs the seven `KitBuilder.KIT_FILES` files. On success the tar inside
+`kitdir` needs the eight `KitBuilder.KIT_FILES` files. On success the tar inside
 the ZIP has 4073 entries and no `performance-mods` folder; the output ZIP is
 about 1.04 GB.
 
@@ -561,8 +615,9 @@ about 1.04 GB.
 
 `release/` is ignored by git. Copy deliverables there (`prism-offline.exe`,
 `prism-offline`, `lanrender-receiver.exe`, `lanrender-0.2.0.jar`,
-`lanrender-kit.apk`, `run-receiver.bat`, `run-prism-offline.bat`, `README.md`,
-`INSTRUCTIONS.md`, `docs/PERFORMANCE_ENGINE.md`, `docs/LOCAL_OPTIMIZATION.md`,
+`lanrender-kit.apk`, `MAKE-KIT-ZIP.bat`, `run-receiver.bat`,
+`run-prism-offline.bat`, `README.md`, `INSTRUCTIONS.md`,
+`docs/PERFORMANCE_ENGINE.md`, `docs/LOCAL_OPTIMIZATION.md`,
 `docs/RENDER_ENGINE_REWRITE.md`). Do not commit `prism-pack.tar` or the kit ZIP.
 
 ---
@@ -646,8 +701,8 @@ New-NetFirewallRule -DisplayName "LAN Render Receiver" -Direction Inbound -Proto
   Lubuntu laptop.
 - **Change receiver host or re-pair after a Windows IP change:** run the
   `--pair-only` one-line command from the new `START-HERE.bat` window. It keeps
-  worlds and settings. You can also edit
-  `instances/LanRender-1.21.1/minecraft/config/lanrender.json` directly.
+  worlds and settings. You can also use **Mods** > **LAN Render Offload** >
+  **Config** in the game.
 - **Receiver port already in use:** stop the old receiver window (or the old
   `START-HERE.bat` window), then start `START-HERE.bat` again. The package server
   stops with a clear error and does not leave a half-started window behind.
@@ -674,7 +729,11 @@ New-NetFirewallRule -DisplayName "LAN Render Receiver" -Direction Inbound -Proto
 - **Replace the mod jar:** close Prism, replace
   `instances/LanRender-1.21.1/minecraft/mods/lanrender-0.2.0.jar` with the new
   `release/lanrender-0.2.0.jar`, then start Prism again. New config keys get
-  their defaults on launch.
+  their defaults on launch. You can also use **Mods** > **LAN Render Offload**
+  > **Config** to change settings in the game.
+- **Change config in the game:** open **Mods**, select **LAN Render Offload**,
+  click **Config**, edit the fields, and click **Save**. The mod writes
+  `config/lanrender.json` and applies the values without a restart.
 - **Compare custom engine and stock terrain:** set `"abTiming": true` in
   `config/lanrender.json`, restart, play a normal scene for several cycles, and
   read the `A/B timing ...` and `A/B summary ...` lines in `logs/latest.log`.
