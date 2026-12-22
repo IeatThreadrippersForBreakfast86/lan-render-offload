@@ -19,21 +19,27 @@ line.
      client mappings file (175 files, about 127 MiB);
    - the asset index `17` and all 3890 asset objects (about 790 MiB);
    - the Eclipse Temurin Java 21 JRE for Linux x64 (about 52 MiB);
-   - the kit text files and Windows binaries, the mod jar with the custom
-     local engine and `data/client.lzma` from the NeoForge installer (in APK
-     assets).
+   - the kit text files and Windows binaries, the install script, the mod jar
+     with the custom local engine and config menu, and `data/client.lzma` from
+     the NeoForge installer (in APK assets).
 3. The ZIP contains `lanrender-offline/prism-pack.tar` (stored without extra
-   compression) and the Windows 11 PC kit files:
+   compression), the local profile installer, the latest mod jar and the
+   Windows 11 PC kit files:
 
    ```
    lanrender-offline/
      START-HERE.bat
      README.txt
      run-receiver.bat
+     install-local.sh
+     lanrender-0.2.0.jar
      lanrender-receiver.exe
      prism-offline.exe
      prism-pack.tar
    ```
+
+`install-local.sh` installs the Prism profile from the kit without the Windows
+PC. The in-game config is at **Mods** > **LAN Render Offload** > **Config**.
 
 The kit does not download any third-party performance mods. The LanRender mod
 jar contains the custom local engine.
@@ -65,7 +71,7 @@ must exist first. Then run:
 ANDROID_SDK_ROOT=/path/to/android-sdk android-app/build-apk.sh
 ```
 
-Output: `release/lanrender-kit.apk` 1.3.0 (debug-signed with
+Output: `release/lanrender-kit.apk` 1.4.0 (debug-signed with
 `android-app/debug.keystore`, which is generated on first build and ignored by
 git).
 
@@ -84,7 +90,8 @@ crashes on Java 8 class files whose bridge methods have null parameter names.
 - `src/org/lanrender/offlinekit/KitBuilderCli.java` (in `tools/`) - desktop
   harness for testing `KitBuilder`.
 - `kit/` - text files packed into the kit ZIP (`START-HERE.bat`, `README.txt`,
-  `run-receiver.bat`, `mmc-pack.json`).
+  `run-receiver.bat`, `mmc-pack.json`); `install-local.sh` and the latest mod
+  jar are copied from the repository/release at APK build time.
 
 ## Desktop test of KitBuilder
 
@@ -98,7 +105,7 @@ java -cp /tmp/kitclasses:/tmp/json-20240303.jar \
   org.lanrender.offlinekit.KitBuilderCli out-kit.zip kitdir tmpdir
 ```
 
-`kitdir` needs the seven files named in `KitBuilder.KIT_FILES`. The CLI logs
+`kitdir` needs the eight files named in `KitBuilder.KIT_FILES`. The CLI logs
 progress to stdout.
 
 ## Limits
@@ -111,5 +118,5 @@ progress to stdout.
   the user starts again.
 - The phone needs Wi-Fi and about 1 GB for the ZIP plus at least 400 MiB of
   free temporary space in the app cache.
-- The 1.3.0 APK was built and its signature was verified here. It was not
+- The 1.4.0 APK was built and its signature was verified here. It was not
   installed on an emulator or a physical phone.
