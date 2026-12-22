@@ -22,7 +22,8 @@ public final class LanRenderClient {
         RemoteEngine.get().configure(config);
         NeoForge.EVENT_BUS.addListener(ClientPlayerNetworkEvent.LoggingIn.class, event -> RemoteEngine.get().reconnectNow());
         NeoForge.EVENT_BUS.addListener(ClientPlayerNetworkEvent.LoggingOut.class, event -> RemoteEngine.get().disconnect());
-        LanRenderMod.LOGGER.info("LAN Render Offload ready: receiver={}:{} enabled={} failOpen={} compression={}",
-                config.receiverHost, config.receiverPort, config.enabled, config.failOpen, config.compression);
+        LanRenderMod.LOGGER.info("LAN Render Offload ready: receiver={}:{} enabled={} failOpen={} compression={} responseCompression={} immediateMinVertices={}",
+                config.receiverHost, config.receiverPort, config.enabled, config.failOpen, config.compression,
+                config.responseCompression, config.immediateMinVertices);
     }
 }

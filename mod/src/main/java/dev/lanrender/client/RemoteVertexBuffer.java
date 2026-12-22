@@ -1,16 +1,20 @@
 package dev.lanrender.client;
 
-import dev.lanrender.protocol.Protocol;
-
 /** Implemented by com.mojang.blaze3d.vertex.VertexBuffer through a mixin. */
 public interface RemoteVertexBuffer {
     MeshSnapshot lanrender$snapshot();
 
     void lanrender$setSnapshot(MeshSnapshot snapshot);
 
-    RemoteRenderer.StaticCacheKey lanrender$cachedKey();
+    long lanrender$meshId();
 
-    Protocol.DrawResult lanrender$cachedResult();
+    int lanrender$revision();
 
-    void lanrender$cache(RemoteRenderer.StaticCacheKey key, Protocol.DrawResult result);
+    long lanrender$uploadedEpoch();
+
+    int lanrender$uploadedRevision();
+
+    void lanrender$markUploaded(long epoch, int revision);
+
+    void lanrender$clearUploaded();
 }

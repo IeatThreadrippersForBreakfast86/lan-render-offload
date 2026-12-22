@@ -1,15 +1,11 @@
 package dev.lanrender.mixin;
 
-import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.VertexBuffer;
 import dev.lanrender.LanRenderMod;
 import dev.lanrender.client.MeshSnapshot;
 import dev.lanrender.client.RemoteRenderer;
 import dev.lanrender.client.RemoteVertexBuffer;
-import dev.lanrender.protocol.Protocol;
-import net.minecraft.client.renderer.ShaderInstance;
-import org.joml.Matrix4f;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
@@ -17,17 +13,22 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Keeps a CPU copy of uploaded static meshes (chunk section buffers) and
- * reroutes their draws through the LAN receiver.
+ * Keeps a CPU copy of uploaded static meshes (chunk section buffers) with a
+ * stable mesh id and upload revision. Draws made inside renderSectionLayer are
+ * recorded by RemoteRenderer and batched per layer.
  */
 @Mixin(VertexBuffer.class)
 public abstract class VertexBufferMixin implements RemoteVertexBuffer {
     @Unique
     private MeshSnapshot lanrender$snapshot;
     @Unique
-    private volatile RemoteRenderer.StaticCacheKey lanrender$cachedKey;
+    private long lanrender$meshId;
     @Unique
-    private volatile Protocol.DrawResult lanrender$cachedResult;
+    private volatile int lanrender$revision;
+    @Unique
+    private volatile long lanrender$uploadedEpoch = -1L;
+    @Unique
+    private volatile int lanrender$uploadedRevision = -1;
 
     @Inject(method = "upload", at = @At("HEAD"))
     private void lanrender$captureUpload(MeshData meshData, CallbackInfo ci) {
@@ -38,24 +39,26 @@ public abstract class VertexBufferMixin implements RemoteVertexBuffer {
             return;
         }
         try {
-            this.lanrender$setSnapshot(meshData == null ? null : MeshSnapshot.from(meshData));
+            MeshSnapshot snapshot = meshData == null ? null : MeshSnapshot.from(meshData);
+            if (snapshot != null && (snapshot.vertexCount <= 0 || snapshot.vertexStride <= 0
+                    || snapshot.vertexData.length == 0 || snapshot.elements.isEmpty())) {
+                snapshot = null;
+            }
+            this.lanrender$meshId = this.lanrender$meshId == 0L ? RemoteRenderer.nextMeshId() : this.lanrender$meshId;
+            this.lanrender$revision++;
+            this.lanrender$setSnapshot(snapshot);
+            this.lanrender$clearUploaded();
         } catch (Throwable t) {
+            this.lanrender$revision++;
             this.lanrender$setSnapshot(null);
+            this.lanrender$clearUploaded();
             LanRenderMod.LOGGER.warn("Could not snapshot VertexBuffer upload: {}", t.toString());
         }
     }
 
     @Inject(method = "draw", at = @At("HEAD"), cancellable = true)
     private void lanrender$offloadDraw(CallbackInfo ci) {
-        if (RemoteRenderer.handleStaticDraw((VertexBuffer) (Object) this, RenderSystem.getShader())) {
-            ci.cancel();
-        }
-    }
-
-    @Inject(method = "drawWithShader", at = @At("HEAD"), cancellable = true)
-    private void lanrender$offloadDrawWithShader(Matrix4f modelView, Matrix4f projection, ShaderInstance shader, CallbackInfo ci) {
-        if (RemoteRenderer.currentRenderType() != null
-                && RemoteRenderer.handleStaticDrawWithShader((VertexBuffer) (Object) this, modelView, projection, shader)) {
+        if (RemoteRenderer.consumeStaticDrawHandled((VertexBuffer) (Object) this)) {
             ci.cancel();
         }
     }
@@ -63,6 +66,7 @@ public abstract class VertexBufferMixin implements RemoteVertexBuffer {
     @Inject(method = "close", at = @At("HEAD"))
     private void lanrender$clear(CallbackInfo ci) {
         this.lanrender$setSnapshot(null);
+        this.lanrender$clearUploaded();
     }
 
     @Override
@@ -73,23 +77,37 @@ public abstract class VertexBufferMixin implements RemoteVertexBuffer {
     @Override
     public void lanrender$setSnapshot(MeshSnapshot snapshot) {
         this.lanrender$snapshot = snapshot;
-        this.lanrender$cachedKey = null;
-        this.lanrender$cachedResult = null;
     }
 
     @Override
-    public RemoteRenderer.StaticCacheKey lanrender$cachedKey() {
-        return this.lanrender$cachedKey;
+    public long lanrender$meshId() {
+        return this.lanrender$meshId;
     }
 
     @Override
-    public Protocol.DrawResult lanrender$cachedResult() {
-        return this.lanrender$cachedResult;
+    public int lanrender$revision() {
+        return this.lanrender$revision;
     }
 
     @Override
-    public void lanrender$cache(RemoteRenderer.StaticCacheKey key, Protocol.DrawResult result) {
-        this.lanrender$cachedKey = key;
-        this.lanrender$cachedResult = result;
+    public long lanrender$uploadedEpoch() {
+        return this.lanrender$uploadedEpoch;
+    }
+
+    @Override
+    public int lanrender$uploadedRevision() {
+        return this.lanrender$uploadedRevision;
+    }
+
+    @Override
+    public void lanrender$markUploaded(long epoch, int revision) {
+        this.lanrender$uploadedEpoch = epoch;
+        this.lanrender$uploadedRevision = revision;
+    }
+
+    @Override
+    public void lanrender$clearUploaded() {
+        this.lanrender$uploadedEpoch = -1L;
+        this.lanrender$uploadedRevision = -1;
     }
 }

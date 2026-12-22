@@ -29,7 +29,7 @@ public final class Frames {
         byte[] data = payload;
         if (compress && payload.length >= COMPRESS_THRESHOLD) {
             ByteArrayOutputStream compressed = new ByteArrayOutputStream(payload.length / 2 + 64);
-            Deflater deflater = new Deflater(Deflater.DEFAULT_COMPRESSION);
+            Deflater deflater = new Deflater(Deflater.BEST_SPEED);
             try (DeflaterOutputStream dos = new DeflaterOutputStream(compressed, deflater)) {
                 dos.write(payload);
             } finally {

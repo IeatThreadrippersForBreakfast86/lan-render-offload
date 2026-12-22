@@ -25,6 +25,10 @@ public final class LanRenderConfig {
     public int requestTimeoutMs = 3000;
     public int autoReconnectMs = 2000;
     public boolean compression = true;
+    /** Let the receiver zlib-compress draw responses. Turn off on fast LANs if the sender CPU is the bottleneck. */
+    public boolean responseCompression = true;
+    /** Immediate-mode draws below this vertex count stay on the local GPU. */
+    public int immediateMinVertices = 4096;
 
     public static LanRenderConfig load(Path configDir) {
         Path file = configDir.resolve("lanrender.json");
@@ -70,6 +74,7 @@ public final class LanRenderConfig {
         connectTimeoutMs = Math.max(50, connectTimeoutMs);
         requestTimeoutMs = Math.max(100, requestTimeoutMs);
         autoReconnectMs = Math.max(100, autoReconnectMs);
+        immediateMinVertices = Math.max(0, Math.min(1_000_000, immediateMinVertices));
     }
 
     private void applyOverrides() {
