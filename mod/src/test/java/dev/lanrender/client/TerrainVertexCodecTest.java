@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -57,6 +58,7 @@ class TerrainVertexCodecTest {
         assertNotNull(packed);
         assertEquals(vertexCount * 20, packed.length);
         assertEquals(raw.length * 5 / 8, packed.length);
+        assertArrayEquals(packed, TerrainVertexCodec.compressBlock(ByteBuffer.wrap(raw), vertexCount, 33));
 
         ByteBuffer words = ByteBuffer.wrap(packed).order(ByteOrder.LITTLE_ENDIAN);
         for (int i = 0; i < vertexCount; i++) {

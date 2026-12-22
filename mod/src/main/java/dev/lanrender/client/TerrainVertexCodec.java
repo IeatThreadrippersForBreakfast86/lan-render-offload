@@ -2,6 +2,9 @@ package dev.lanrender.client;
 
 import dev.lanrender.protocol.Protocol;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+
 /**
  * Packs vanilla BLOCK-format terrain vertices into 20-byte render-region
  * vertices, following the compact layout used by modern Minecraft renderers.
@@ -99,6 +102,64 @@ final class TerrainVertexCodec {
             int sky = Math.min(255, readU16(data, light + 2));
             int word4 = block | (sky << 8) | ((sectionIndex & 0xFF) << 16);
 
+            writeInt(out, outPos, word0);
+            writeInt(out, outPos + 4, word1);
+            writeInt(out, outPos + 8, word2);
+            writeInt(out, outPos + 12, word3);
+            writeInt(out, outPos + 16, word4);
+            outPos += VERTEX_BYTES;
+        }
+        return out;
+    }
+
+    /**
+     * Packs a vanilla BLOCK-format vertex buffer (32-byte stride) directly,
+     * without a 32-byte CPU copy or protocol element objects. Returns null if
+     * the mesh has out-of-range geometry and must stay on the stock path.
+     */
+    static byte[] compressBlock(ByteBuffer buffer, int vertexCount, int sectionIndex) {
+        if (buffer == null || vertexCount <= 0 || vertexCount > MAX_VERTICES || (vertexCount & 3) != 0) {
+            return null;
+        }
+        ByteBuffer data = buffer.duplicate();
+        data.order(ByteOrder.LITTLE_ENDIAN);
+        data.rewind();
+        if (data.remaining() < vertexCount * 32) {
+            return null;
+        }
+        byte[] out = new byte[vertexCount * VERTEX_BYTES];
+        int outPos = 0;
+        for (int i = 0; i < vertexCount; i++) {
+            int base = i * 32;
+            float x = data.getFloat(base);
+            float y = data.getFloat(base + 4);
+            float z = data.getFloat(base + 8);
+            if (!(x >= -8.0F && x <= 24.0F && y >= -8.0F && y <= 24.0F && z >= -8.0F && z <= 24.0F)) {
+                return null;
+            }
+            int qx = quantizePosition(x);
+            int qy = quantizePosition(y);
+            int qz = quantizePosition(z);
+            int word0 = ((qx >>> 10) & 0x3FF)
+                    | (((qy >>> 10) & 0x3FF) << 10)
+                    | (((qz >>> 10) & 0x3FF) << 20);
+            int word1 = (qx & 0x3FF)
+                    | ((qy & 0x3FF) << 10)
+                    | ((qz & 0x3FF) << 20);
+            // Vanilla BLOCK colour bytes are R, G, B, A in memory, which is
+            // exactly the little-endian packed word the shader expects.
+            int word2 = data.getInt(base + 12);
+            float fu = data.getFloat(base + 16);
+            float fv = data.getFloat(base + 20);
+            if (!(fu >= -0.001F && fu <= 1.001F && fv >= -0.001F && fv <= 1.001F)) {
+                return null;
+            }
+            int u = quantizeUv(fu);
+            int v = quantizeUv(fv);
+            int word3 = u | (v << 16);
+            int block = Math.min(255, data.getShort(base + 24) & 0xFFFF);
+            int sky = Math.min(255, data.getShort(base + 26) & 0xFFFF);
+            int word4 = block | (sky << 8) | ((sectionIndex & 0xFF) << 16);
             writeInt(out, outPos, word0);
             writeInt(out, outPos + 4, word1);
             writeInt(out, outPos + 8, word2);
