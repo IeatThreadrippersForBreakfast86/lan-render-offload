@@ -8,6 +8,8 @@ set "TOKEN=change-me"
 if not "%LANRENDER_TOKEN%"=="" set "TOKEN=%LANRENDER_TOKEN%"
 set "PORT=25570"
 if not "%LANRENDER_PORT%"=="" set "PORT=%LANRENDER_PORT%"
+set "CACHE_MB=2048"
+if not "%LANRENDER_CACHE_MB%"=="" set "CACHE_MB=%LANRENDER_CACHE_MB%"
 
 if exist "lanrender-receiver.exe" (
   set "EXE=lanrender-receiver.exe"
@@ -25,5 +27,5 @@ echo Token: %TOKEN%
 echo Use the same token in config\lanrender.json on the Minecraft client.
 echo Press Ctrl+C to stop.
 echo.
-"%EXE%" -listen ":%PORT%" -token "%TOKEN%"
+"%EXE%" -listen ":%PORT%" -token "%TOKEN%" -cache-mb %CACHE_MB%
 if errorlevel 1 pause
