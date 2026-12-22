@@ -13,7 +13,7 @@ and GPU driver without lowering the video settings.
 
 | Part | What it does | Why it helps the A8 |
 | --- | --- | --- |
-| Compact terrain format | Packs vanila 32-byte BLOCK vertices into 20-byte vertices at upload time (37.5% smaller). The temporary array is dropped after GPU upload. | Less CPU memory and less GPU bandwidth per chunk. No 32-byte CPU snapshot is kept in local mode. |
+| Compact terrain format | Packs vanilla 32-byte BLOCK vertices into 20-byte vertices at upload time (37.5% smaller). The temporary array is dropped after GPU upload. | Less CPU memory and less GPU bandwidth per chunk. No 32-byte CPU snapshot is kept in local mode. |
 | Region pages | Groups chunk sections into 8 x 4 x 8 section regions (128 x 64 x 128 blocks). Regions own shared GPU pages with 8,192-vertex normal pages and right-sized pages for large chunks. | Fewer VBO/VAO binds and less driver work. Sparse regions do not reserve large empty buffers. |
 | Multi-draw submission | Every page shares one quad index buffer and draws all visible chunks in that page with one `glMultiDrawElementsBaseVertex` call. | One draw call per page instead of one per chunk. |
 | Custom GLSL 150 shader | Decodes the compact vertex words and matches vanilla matrices, colour modulation, lightmap, fog and alpha cutoffs. | Keeps the vanilla look while using the smaller format. |
@@ -55,6 +55,30 @@ The installer writes these config keys:
 
 Set `localOptimizations` or `localTerrainBatching` to `false` to return to pure
 stock local rendering.
+
+The mod also reads `abTiming` (default `false`). The installers do not write
+it; add `"abTiming": true` to the config to turn on the A/B timing check below.
+
+### A/B timing check
+
+Set `"abTiming": true` in `config/lanrender.json` and restart. In local terrain
+mode the game draws 10 seconds with the custom terrain engine, then 10 seconds
+with stock terrain, and repeats. Each phase writes one line to
+`logs/latest.log`, and a cumulative summary follows the stock phase:
+
+```text
+A/B timing custom engine: 312 frames, avg 24.10 ms, min 18.00 ms, max 45.20 ms
+A/B timing stock terrain: 289 frames, avg 31.25 ms, min 20.10 ms, max 55.30 ms
+A/B summary: custom 24.10 ms vs stock 31.25 ms; custom is 7.15 ms lower (22.88% lower) over 312 custom and 289 stock frames
+```
+
+The measured value is the gap between the start of one `renderLevel` call and
+the next, so it is full frame time. Gaps of 1 second or more are ignored. The
+summary is cumulative for the current world. Let it run for several cycles in a
+normal scene; the first seconds after world load can be noisy. `abTiming` works
+only in local terrain mode (`enabled=false`, both local toggles true and no
+Sodium or Embeddium). Otherwise the mod logs a warning and keeps normal mode.
+Set `abTiming` back to `false` and restart to stop it.
 
 ## 3. Compatibility with LAN offload
 
@@ -108,7 +132,8 @@ Why these flags:
 
 Checked in the build environment:
 
-- The mod builds with Gradle 9.2.1 and Java 21. Its 14 JUnit tests pass.
+- The mod builds with Gradle 9.2.1 and Java 21. Its 14 JUnit tests pass. The
+  A/B timing code compiles.
 - `prism-offline` 1.3.0 builds and its Go tests pass.
 - The package builder creates the tar without any
   `instance/minecraft/performance-mods/` folder.
@@ -120,9 +145,9 @@ Checked in the build environment:
 Not checked:
 
 - The mod was not launched inside Minecraft in this environment. Mixin
-  application, the `renderLevel` frame hooks, GLSL compilation on the A8
-  driver, correct rendering, and real frame times remain unverified on
-  hardware. Check `logs/latest.log` on the real client for
+  application, the `renderLevel` frame hooks, A/B timing alternation and log
+  summaries, GLSL compilation on the A8 driver, correct rendering, and real
+  frame times remain unverified on hardware. Check `logs/latest.log` on the real client for
   `LanRender custom engine ready` and `Local terrain renderer active`.
 - Prism Launcher was not installed or opened in this environment.
 - **No frame-drop or frame-rate guarantee.** "Without frame drops" depends on

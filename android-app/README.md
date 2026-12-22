@@ -104,7 +104,7 @@ progress to stdout.
 - Android may stop a foreground service under extreme memory pressure or if
   the user force-stops the app. In that case the partial ZIP is removed and
   the user starts again.
-- The phone needs Wi-Fi and about 1 GB for the ZIP plus about 150 MB of
-  temporary space in the app cache.
+- The phone needs Wi-Fi and about 1 GB for the ZIP plus at least 400 MiB of
+  free temporary space in the app cache.
 - The 1.2.0 APK was built and its signature was verified here. It was not
   installed on an emulator or a physical phone.

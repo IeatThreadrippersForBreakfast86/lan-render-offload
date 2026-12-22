@@ -128,6 +128,9 @@ three alpha cutoffs: none for solid, `0.1` for cutout, `0.5` for cutout_mipped.
 - `backgroundThrottle`: pauses world drawing while the window has no focus.
 - `adaptiveUploadBudget`: shrinks the upload budget when frames get slow.
 - `uploadBudgetKiB`: fast-frame upload budget for compact terrain pages.
+- `abTiming` (default `false`): alternate 10 s of custom terrain and 10 s of
+  stock terrain, then log frame times. See
+  [`PERFORMANCE_ENGINE.md`](PERFORMANCE_ENGINE.md).
 - Set `localOptimizations` or `localTerrainBatching` to `false` to return to
   pure stock local rendering.
 - Restart the game after changing the config. A new version of
