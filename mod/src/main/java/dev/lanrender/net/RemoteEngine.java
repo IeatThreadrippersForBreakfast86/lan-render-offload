@@ -12,17 +12,19 @@ import java.util.concurrent.atomic.AtomicLong;
  * thread can submit geometry and consume the result in strict order.
  */
 public final class RemoteEngine {
-    public static final String CLIENT_NAME = "lanrender-neoforge-0.1.0";
+    public static final String CLIENT_NAME = "lanrender-neoforge-0.2.0";
     private static final RemoteEngine INSTANCE = new RemoteEngine();
     private static final long ERROR_LOG_INTERVAL_MS = 10_000L;
 
     private final Object lock = new Object();
     private LanRenderConfig config = new LanRenderConfig();
     private ReceiverClient client;
+    private long connectionEpoch;
     private long nextConnectAttempt;
     private long lastErrorLog;
 
     private final AtomicLong requests = new AtomicLong();
+    private final AtomicLong batches = new AtomicLong();
     private final AtomicLong errors = new AtomicLong();
     private final AtomicLong bytesOut = new AtomicLong();
     private final AtomicLong bytesIn = new AtomicLong();
@@ -60,6 +62,21 @@ public final class RemoteEngine {
 
     public boolean failOpen() {
         return config().failOpen;
+    }
+
+    public int immediateMinVertices() {
+        return config().immediateMinVertices;
+    }
+
+    public boolean responseCompression() {
+        return config().responseCompression;
+    }
+
+    /** Incremented on every successful connect; receiver mesh cache is per connection. */
+    public long connectionEpoch() {
+        synchronized (lock) {
+            return connectionEpoch;
+        }
     }
 
     public boolean isConnected() {
@@ -134,6 +151,57 @@ public final class RemoteEngine {
         }
     }
 
+    /**
+     * Sends one batched chunk-layer request. Returns null on transport or
+     * global receiver error; per-entry status is returned in the result.
+     */
+    public Protocol.BatchResult drawBatch(Protocol.BatchRequest request) {
+        synchronized (lock) {
+            ReceiverClient active = connectLocked();
+            if (active == null) {
+                return null;
+            }
+            requests.incrementAndGet();
+            batches.incrementAndGet();
+            long inlineVertices = 0;
+            long inlineBytes = 0;
+            for (Protocol.BatchEntry entry : request.entries) {
+                if (entry.hasInlineMesh()) {
+                    inlineVertices += entry.vertexCount;
+                    inlineBytes += entry.vertexData.length + entry.indexData.length;
+                }
+            }
+            verticesIn.addAndGet(inlineVertices);
+            bytesOut.addAndGet(inlineBytes);
+            try {
+                Protocol.BatchResult result = active.drawBatch(request);
+                if (result.error || result.entries.length != request.entries.size()) {
+                    errors.incrementAndGet();
+                    lastError = "receiver: " + (result.message.isEmpty() ? "batch rejected" : result.message);
+                    logError("Receiver rejected a batch draw: " + result.message);
+                    return null;
+                }
+                bytesIn.addAndGet(result.vertexData.length);
+                verticesOut.addAndGet(result.vertexData.length / Math.max(1, result.recordBytes));
+                return result;
+            } catch (IOException e) {
+                errors.incrementAndGet();
+                lastError = e.toString();
+                closeLocked();
+                nextConnectAttempt = now() + config.autoReconnectMs;
+                logError("Renderer connection failed: " + e);
+                return null;
+            } catch (RuntimeException e) {
+                errors.incrementAndGet();
+                lastError = e.toString();
+                closeLocked();
+                nextConnectAttempt = now() + config.autoReconnectMs;
+                logError("Unexpected renderer error: " + e);
+                return null;
+            }
+        }
+    }
+
     private ReceiverClient connectLocked() {
         if (client != null) {
             if (!client.isClosed()) {
@@ -154,6 +222,7 @@ public final class RemoteEngine {
                     c.receiverHost, c.receiverPort, c.token, CLIENT_NAME,
                     c.connectTimeoutMs, c.requestTimeoutMs, c.compression);
             client = connected;
+            connectionEpoch++;
             everConnected = true;
             lastError = "";
             LanRenderMod.LOGGER.info("Connected to LAN render receiver at {}:{}", c.receiverHost, c.receiverPort);
@@ -191,7 +260,9 @@ public final class RemoteEngine {
     public String statusLine() {
         synchronized (lock) {
             return "connected=" + (client != null && !client.isClosed())
+                    + " epoch=" + connectionEpoch
                     + " requests=" + requests.get()
+                    + " batches=" + batches.get()
                     + " errors=" + errors.get()
                     + " verticesOut=" + verticesOut.get()
                     + " bytesOut=" + bytesOut.get()

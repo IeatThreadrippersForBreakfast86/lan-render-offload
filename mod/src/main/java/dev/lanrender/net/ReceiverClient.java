@@ -80,6 +80,28 @@ public final class ReceiverClient implements Closeable {
         return result;
     }
 
+    public synchronized Protocol.BatchResult drawBatch(Protocol.BatchRequest request) throws IOException {
+        long id = ++nextId;
+        request.drawId = id;
+        Frames.write(out, Protocol.T_DRAW_BATCH_REQUEST, Protocol.encodeBatchRequest(request), compression);
+        Protocol.Frame frame = Frames.read(in);
+        if (frame == null) {
+            throw new IOException("receiver closed the connection");
+        }
+        if (frame.type() != Protocol.T_DRAW_BATCH_RESPONSE) {
+            throw new IOException("unexpected batch response type: " + frame.type());
+        }
+        Protocol.BatchResult result = Protocol.decodeBatchResponse(frame.payload());
+        if (result.drawId != id) {
+            throw new IOException("batch response id mismatch: expected " + id + ", got " + result.drawId);
+        }
+        if (!result.error && result.entries.length != request.entries.size()) {
+            throw new IOException("batch entry count mismatch: expected " + request.entries.size()
+                    + ", got " + result.entries.length);
+        }
+        return result;
+    }
+
     public synchronized long ping(long nonce) throws IOException {
         Frames.write(out, Protocol.T_PING, Protocol.encodePing(nonce), false);
         Protocol.Frame frame = Frames.read(in);
