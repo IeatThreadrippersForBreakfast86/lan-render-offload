@@ -352,7 +352,7 @@ func buildPackage(ctx context.Context, opts buildOptions) (string, error) {
 		}
 		winSpec := fileSpec{
 			URL:    hostJRE.URL,
-			Path:   "host-jre/" + hostJRE.Name,
+			Path:   "host-jre-download/" + hostJRE.Name,
 			SHA256: hostJRE.SHA256,
 			Size:   hostJRE.Size,
 			Source: "Windows Java 21 runtime",
@@ -367,7 +367,7 @@ func buildPackage(ctx context.Context, opts buildOptions) (string, error) {
 		return "", err
 	}
 	if hostOS == "windows" {
-		if err := extractZip(filepath.Join(workDir, "host-jre", hostJRE.Name), hostJREDir); err != nil {
+		if err := extractZip(filepath.Join(workDir, "host-jre-download", hostJRE.Name), hostJREDir); err != nil {
 			return "", fmt.Errorf("extract host Java runtime: %w", err)
 		}
 	} else {
