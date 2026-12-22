@@ -27,7 +27,7 @@ Usage: bash install-local.sh [options]
   --prism-dir DIR     Prism data folder (default: auto-detect, including Flatpak).
   --host HOST         Windows 11 PC receiver address written into the config.
                       This also turns LAN offload on. Default: off (local play
-                      with the bundled performance engine: Sodium and support mods).
+                      with the custom local engine).
   --token TOKEN       Receiver token written into the config (default: change-me).
   --replace-instance  Delete an existing LanRender-1.21.1 instance and reinstall it.
   --keep-cache        Keep the unpacked package in ~/.cache/lanrender-prism.
@@ -353,15 +353,6 @@ ENABLED=false
 if [ "$ENABLE_OFFLOAD" -eq 1 ]; then
   ENABLED=true
 fi
-PERF_DIR="$INST/minecraft/performance-mods"
-if [ "$ENABLE_OFFLOAD" -eq 0 ]; then
-  if [ -d "$PERF_DIR" ] && compgen -G "$PERF_DIR/*.jar" >/dev/null; then
-    cp "$PERF_DIR"/*.jar "$INST/minecraft/mods/"
-    rm -rf "$PERF_DIR"
-  else
-    echo "Warning: package has no performance mods; the local performance engine is not installed." >&2
-  fi
-fi
 cat > "$INST/minecraft/config/lanrender.json" <<EOF
 {
   "enabled": $ENABLED,
@@ -376,7 +367,10 @@ cat > "$INST/minecraft/config/lanrender.json" <<EOF
   "responseCompression": true,
   "immediateMinVertices": 4096,
   "localOptimizations": true,
-  "localTerrainBatching": true
+  "localTerrainBatching": true,
+  "backgroundThrottle": true,
+  "adaptiveUploadBudget": true,
+  "uploadBudgetKiB": 2048
 }
 EOF
 cat > "$INST/instance.cfg" <<EOF
@@ -414,9 +408,9 @@ echo "  3. Open a single-player world."
 echo
 if [ "$ENABLE_OFFLOAD" -eq 1 ]; then
   echo "LAN offload is on. Receiver: $RECEIVER_HOST port 25570, token $TOKEN."
-  echo "The bundled performance mods stay inactive in performance-mods/ because Sodium conflicts with LAN offload."
+  echo "Custom local terrain rendering is off while LAN offload is on."
 else
-  echo "LAN offload is off (enabled=false). The local performance engine is on: Sodium and support mods."
+  echo "LAN offload is off (enabled=false). The LanRender custom local engine is on."
   echo "To use LAN offload later, reinstall with --replace-instance --host <windows-pc-ip>."
 fi
 echo
