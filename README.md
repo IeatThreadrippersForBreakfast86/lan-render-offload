@@ -2,7 +2,8 @@
 
 LAN Render Offload is a Minecraft **1.21.1 NeoForge** client mod and a set of
 tools that move render calculations from a **Lubuntu laptop** to a stronger PC
-on the same LAN. The Windows 11 PC does all render math and returns the
+on the same LAN. The mod has an in-game config screen: open **Mods**, select
+**LAN Render Offload**, and click **Config**. The Windows 11 PC does all render math and returns the
 finished chunk mesh. The Lubuntu laptop only uploads the returned vertices and
 draws the final triangles.
 
@@ -32,7 +33,7 @@ Current versions and targets:
 | Mod | 0.2.0 | Minecraft 1.21.1, NeoForge 21.1.268, Java 21 |
 | Receiver | v2 (protocol version 2) | Windows 11 x64 (Go builds for any OS) |
 | `prism-offline` | 1.4.0 | Windows 11 builder/server and pairing helper; Linux x64 binary also builds |
-| LAN Render Kit (Android app) | 1.3.0 | Android 8.0+ (API 26+), package `org.lanrender.offlinekit` |
+| LAN Render Kit (Android app) | 1.4.0 | Android 8.0+ (API 26+), package `org.lanrender.offlinekit` |
 
 GitHub repository:
 `https://github.com/IeatThreadrippersForBreakfast86/lan-render-offload`
@@ -105,6 +106,9 @@ offline.
 - Keep playing with normal local Minecraft rendering when the receiver is
   missing or a draw fails (`failOpen`).
 - Act as a fully local mod with no connection attempts when `enabled` is false.
+- Edit and apply the mod settings in the game from the NeoForge Mods menu
+  (**LAN Render Offload** > **Config**). The screen writes
+  `config/lanrender.json` and applies the new values on Save.
 - In local mode, draw `solid`, `cutout` and `cutout_mipped` terrain with the
   new 16-byte arena engine: 8 x 4 x 8 section regions, one growable GPU arena
   per region and layer, one shared quad index buffer and one multi-draw call
@@ -590,24 +594,34 @@ the app requires at least 400 MiB free in its temp area.
 
 ### What the kit contains
 
-The phone kit ZIP:
+The phone kit ZIP (and the ZIP made on Windows by `MAKE-KIT-ZIP.bat`):
 
 ```
 lanrender-offline/
   START-HERE.bat
   README.txt
   run-receiver.bat
+  install-local.sh
+  lanrender-0.2.0.jar
   lanrender-receiver.exe
   prism-offline.exe
   prism-pack.tar
 ```
+
+`install-local.sh` installs the Prism profile from `prism-pack.tar` without
+the Windows PC. `lanrender-0.2.0.jar` is the latest mod jar and is also inside
+`prism-pack.tar` at `instance/minecraft/mods/lanrender-0.2.0.jar`.
+
+On Windows with internet, `MAKE-KIT-ZIP.bat` builds a fresh `prism-pack.tar`
+with the latest mod jar and packs the same ZIP. It works from the repository
+root or the `release/` folder.
 
 `prism-pack.tar` (4073 entries, about 1.00 GB):
 
 - `instance/mmc-pack.json` and three local patch files in
   `instance/patches/` for `net.minecraft`, `org.lwjgl3` and `net.neoforged`.
   Prism reads these local patches instead of the online meta server.
-- `instance/minecraft/mods/lanrender-0.2.0.jar` with the custom local engine.
+- `instance/minecraft/mods/lanrender-0.2.0.jar` with the custom local engine and the in-game config screen.
 - `assets/indexes/17.json` and 3890 objects under `assets/objects/`.
 - 174 library artifacts plus the Mojang mappings file under `libraries/`.
 - `jre/OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz`.
@@ -817,17 +831,19 @@ Not reproduced remotely:
 
 Checked in the build environment (Lubuntu VM, no display):
 
-- The mod builds with Gradle 9.2.1 and Java 21. Its 27 JUnit tests pass: 6
+- The mod builds with Gradle 9.2.1 and Java 21. Its 30 JUnit tests pass: 6
   classic `TerrainVertexCodecTest` tests (32-to-20-byte packing, clamping,
   rejection, region wrapping and section-index layout), 5 `ArenaAllocatorTest`
   tests (first fit, coalescing, growth and invalid release), 8 new arena codec
   and region tests (16-byte packing, 1/128 block position precision, UV/light
   clamping, rejection rules and negative section wrapping), 5 protocol unit
-  tests and 3 live socket tests against the compiled Linux receiver. The
-  custom engine code (`PerformanceEngine`, `LocalTerrainRenderer`,
-  `NextTerrainRenderer`, `TerrainEngine`) and the `LevelRendererMixin`
-  `renderLevel` frame hooks and the A/B timing mode compile; they were not run
-  in Minecraft.
+  tests and 3 live socket tests against the compiled Linux receiver, plus 3
+  config tests for file read, save and clamp. The custom engine code
+  (`PerformanceEngine`, `LocalTerrainRenderer`, `NextTerrainRenderer`,
+  `TerrainEngine`) and the `LevelRendererMixin` `renderLevel` frame hooks and
+  the A/B timing mode compile; they were not run in Minecraft. The in-game
+  config screen (`LanRenderConfigScreen`) compiles and its file save/load logic
+  passes JUnit tests; it was not opened inside Minecraft in this environment.
 - The receiver's 12 Go tests pass: projection, clipping, lighting, quad
   expansion, frame compression, request codecs, batch request and response
   codecs, mesh cache reuse, mesh revision replacement, AABB culling and compact
@@ -856,7 +872,9 @@ Checked in the build environment (Lubuntu VM, no display):
   were downloaded and checked, the official NeoForge installer ran headless,
   and `prism-pack.tar` was created (4081 files, 1043 MiB). The tar contains
   `instance/minecraft/mods/lanrender-0.2.0.jar` with the custom engine and no
-  `performance-mods` folder.
+  `performance-mods` folder. The latest jar adds the in-game config screen;
+  the screen compiles and its config file save/load logic passes JUnit tests,
+  but the screen was not opened in Minecraft in this environment.
 - The real built package was installed into fake Prism folders with
   `install-local.sh` in both modes. Local mode put only
   `lanrender-0.2.0.jar` in `mods/`, wrote `enabled: false`, the new engine keys
@@ -865,19 +883,25 @@ Checked in the build environment (Lubuntu VM, no display):
   receiver host and token. The rendered `install-a8.sh --local-engine` did the
   same local install from the served package.
 - The updated `android-app/build-apk.sh` built `release/lanrender-kit.apk`
-  1.3.0, versionCode 4 (4,789,207 bytes, SHA-256
-  `547fcaa7d64299dd1663d976d08c6554979140962b2da29c42772a52aeaf6665`,
+  1.4.0, versionCode 5 (4,805,660 bytes, SHA-256
+  `084b00a55400a32378b00d35903b46ae331e12ec4bcb15d2cff138ac796c32bf`,
   debug-signed, v2/v3 signature verified). Its `START-HERE.bat`, `README.txt`,
-  `lanrender-receiver.exe`, `prism-offline.exe` and `lanrender-0.2.0.jar` assets
-  match the release files and kit sources. It does not download third-party
-  performance mods. It was not installed on an emulator or a phone.
-- The desktop `KitBuilderCli` completed a full kit run: it downloaded 4066
-  files (976 MiB), wrote a 1,038,871,829-byte ZIP in 22 s, and produced a
-  4073-entry `prism-pack.tar` with no `performance-mods` folder and the new
-  LanRender jar (SHA-256 matches the release jar). Installing that kit tar
-  into a fake Prism folder ran the five NeoForge processors and put only
-  `lanrender-0.2.0.jar` in `mods/`, with `enabled: false` and the custom engine
-  keys.
+  `install-local.sh`, `lanrender-receiver.exe`, `prism-offline.exe` and
+  `lanrender-0.2.0.jar` assets match the release files and kit sources. The
+  latest mod jar (SHA-256
+  `88a390fe1f1b4f4aff6b9cfdcf0d6984c454f4a4d0d3fccb93a799ad69e5c387`)
+  contains the in-game config screen and passes the mod JUnit tests. The APK
+  does not download third-party performance mods. It was not installed on an
+  emulator or a phone.
+- The desktop `KitBuilderCli` completed a full kit run before the kit gained
+  the standalone `install-local.sh` and `lanrender-0.2.0.jar` entries: it
+  downloaded 4066 files (976 MiB), wrote a 1,038,871,829-byte ZIP in 22 s, and
+  produced a 4073-entry `prism-pack.tar` with no `performance-mods` folder and
+  the then-current LanRender jar. Installing that kit tar into a fake Prism
+  folder ran the five NeoForge processors and put only `lanrender-0.2.0.jar`
+  in `mods/`, with `enabled: false` and the custom engine keys. The updated
+  `KitBuilder` and kit assets compiled into the 1.4.0 APK. A full new
+  `KitBuilderCli` download was not rerun for the two added ZIP entries.
 - Earlier verification (unchanged components): ForgeWrapper gave `Cache Hit!`
   for all six NeoForge processors and started ModLauncher with dead proxies;
   the five offline processor steps took about 14 s and produced files
@@ -897,8 +921,10 @@ Not checked:
   files were cross-compiled for Windows but were not run on Windows.
 - The `.bat` files were not run on Windows; the package server and receiver
   start path were run as the Linux builds of the same Go code. Quoting in
-  `START-HERE.bat` and `run-prism-offline.bat`, and Ctrl+C cleanup of the child
-  receiver on Windows, remain unverified.
+  `START-HERE.bat`, `run-prism-offline.bat` and `MAKE-KIT-ZIP.bat`, and Ctrl+C
+  cleanup of the child receiver on Windows, remain unverified. The in-game
+  config screen compiles and its config save/load logic passes JUnit tests,
+  but it was not opened inside Minecraft here.
 - The new APK was not installed on an emulator or a physical phone. The Cancel
   action and the low-storage error path were not exercised.
 - The offline launch stopped at window creation on the VM, so Minecraft loading
@@ -934,8 +960,9 @@ Not checked:
 │   └── src/
 │       ├── main/java/dev/lanrender/
 │       │   ├── LanRenderConfig.java, LanRenderMod.java
-│       │   ├── client/        # RemoteRenderer, FastVertexRenderer, PerformanceEngine,
-│       │   │                  # LocalTerrainRenderer, TerrainEngine, codecs, ...
+│       │   ├── client/        # LanRenderClient, LanRenderConfigScreen, PerformanceEngine,
+│       │   │                  # RemoteRenderer, FastVertexRenderer, LocalTerrainRenderer,
+│       │   │                  # TerrainEngine, codecs, ...
 │       │   ├── client/arena/  # NextTerrainRenderer, NextTerrainMesh, ArenaVertexCodec,
 │       │   │                  # ArenaRegionMath, ArenaAllocator
 │       │   ├── mixin/         # LevelRenderer, VertexBuffer, BufferUploader, ...
@@ -944,6 +971,7 @@ Not checked:
 │       ├── main/resources/lanrender.mixins.json
 │       ├── main/templates/META-INF/neoforge.mods.toml
 │       └── test/java/dev/lanrender/
+│           ├── LanRenderConfigTest.java
 │           ├── client/TerrainVertexCodecTest.java
 │           ├── client/arena/ArenaAllocatorTest.java, ArenaVertexCodecTest.java
 │           └── protocol/
@@ -962,6 +990,7 @@ Not checked:
 │   ├── build.sh, build-windows.bat
 │   └── go.mod
 ├── INSTRUCTIONS.md            # setup, build and usage guide
+├── MAKE-KIT-ZIP.bat           # Windows script: build latest prism-pack.tar and kit ZIP
 ├── README.md
 └── LICENSE
 ```
