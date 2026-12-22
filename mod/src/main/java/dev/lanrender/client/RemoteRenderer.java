@@ -1,59 +1,59 @@
 package dev.lanrender.client;
 
-import com.mojang.blaze3d.shaders.Uniform;
 import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.blaze3d.vertex.BufferBuilder;
-import com.mojang.blaze3d.vertex.BufferUploader;
-import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.MeshData;
-import com.mojang.blaze3d.vertex.Tesselator;
 import com.mojang.blaze3d.vertex.VertexBuffer;
-import com.mojang.blaze3d.vertex.VertexConsumer;
-import com.mojang.blaze3d.vertex.VertexFormat;
-import com.mojang.blaze3d.vertex.VertexSorting;
 import dev.lanrender.LanRenderMod;
 import dev.lanrender.net.RemoteEngine;
 import dev.lanrender.protocol.Protocol;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.GameRenderer;
-import net.minecraft.client.renderer.RenderStateShard;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.ShaderInstance;
 import net.minecraft.resources.ResourceLocation;
 import org.joml.Matrix4f;
-import org.joml.Matrix4fStack;
 
 import javax.annotation.Nullable;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
+import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Client-side bridge between Minecraft's render calls and the LAN receiver.
  *
- * <p>Vanilla and mod geometry that goes through RenderType/BufferUploader or
- * through chunk VertexBuffers is captured before the stock draw call. The
- * receiver performs model-view/projection math, frustum clipping and lighting,
- * then this class rasterizes the returned NDC vertices with vanilla shaders.</p>
+ * <p>Chunk terrain layers are collected per {@code renderSectionLayer} call and
+ * sent as one batch request. The receiver caches parsed chunk meshes, so the
+ * client only uploads a mesh when it is new or changed. Returned NDC vertices
+ * for the whole layer go to the GPU in one upload and one draw call.</p>
+ *
+ * <p>Large immediate-mode batches are also offloaded; small ones stay local to
+ * avoid network round-trip stalls on a slow CPU.</p>
  */
 public final class RemoteRenderer {
-    private static final Matrix4f IDENTITY = new Matrix4f();
     private static final ThreadLocal<Deque<Optional<RenderType>>> RENDER_TYPES = ThreadLocal.withInitial(ArrayDeque::new);
     private static final ThreadLocal<Boolean> BYPASS = ThreadLocal.withInitial(() -> Boolean.FALSE);
+    private static final ThreadLocal<ChunkBatch> CHUNK_BATCH = ThreadLocal.withInitial(ChunkBatch::new);
+    /** Buffer whose next draw() call must be cancelled; set by the bind redirect. */
+    private static final ThreadLocal<VertexBuffer> HANDLED_DRAW = new ThreadLocal<>();
     private static final AtomicReference<ResourceLocation> TRACKED_TEXTURE = new AtomicReference<>();
+    private static final AtomicLong NEXT_MESH_ID = new AtomicLong(1);
     private static long lastErrorLogMs;
 
     private RemoteRenderer() {
     }
 
-    // ---- hooks called by mixins -------------------------------------------------
+    // ---- global state and mixin helpers -----------------------------------------
+
+    public static long nextMeshId() {
+        return NEXT_MESH_ID.getAndIncrement();
+    }
 
     public static void pushRenderType(@Nullable RenderType type) {
         RENDER_TYPES.get().push(Optional.ofNullable(type));
@@ -89,6 +89,261 @@ public final class RemoteRenderer {
         return Boolean.TRUE.equals(BYPASS.get());
     }
 
+    static void setBypassed(boolean value) {
+        BYPASS.set(value);
+    }
+
+    // ---- chunk layer batching ---------------------------------------------------
+
+    public static void beginChunkBatch(@Nullable RenderType renderType) {
+        ChunkBatch batch = CHUNK_BATCH.get();
+        batch.clear();
+        batch.active = true;
+        batch.renderType = renderType;
+        HANDLED_DRAW.remove();
+    }
+
+    public static void endChunkBatch() {
+        ChunkBatch batch = CHUNK_BATCH.get();
+        batch.clear();
+        batch.renderType = null;
+        batch.active = false;
+        HANDLED_DRAW.remove();
+    }
+
+    /**
+     * Called instead of {@code VertexBuffer.bind()} inside renderSectionLayer.
+     * When the receiver can take this chunk, the chunk is queued and the stock
+     * bind is skipped. The following {@code VertexBuffer.draw()} is cancelled
+     * by consumeStaticDrawHandled(). Returns false to keep the stock bind and
+     * draw (for example for translucent or unsupported chunk layers).
+     */
+    public static boolean enqueueChunkDraw(VertexBuffer buffer, @Nullable ShaderInstance shader) {
+        HANDLED_DRAW.remove();
+        ChunkBatch batch = CHUNK_BATCH.get();
+        if (!batch.active || batch.renderType == null || isTranslucentChunkLayer(batch.renderType)) {
+            return false;
+        }
+        if (isBypassed() || !RemoteEngine.get().isEnabled() || !RenderSystem.isOnRenderThread()) {
+            return false;
+        }
+        try {
+            RemoteVertexBuffer remoteBuffer = (RemoteVertexBuffer) (Object) buffer;
+            MeshSnapshot snapshot = remoteBuffer.lanrender$snapshot();
+            if (snapshot == null || snapshot.vertexCount <= 0 || snapshot.vertexData.length == 0
+                    || snapshot.vertexStride <= 0 || snapshot.elements.isEmpty()
+                    || remoteBuffer.lanrender$meshId() == 0) {
+                return false;
+            }
+            if ("LINES".equals(snapshot.primitiveMode) || "LINE_STRIP".equals(snapshot.primitiveMode)) {
+                return false;
+            }
+            if (!RemoteEngine.get().isConnected() && !RemoteEngine.get().ensureConnected()) {
+                if (!RemoteEngine.get().failOpen()) {
+                    HANDLED_DRAW.set(buffer);
+                    return true;
+                }
+                return false;
+            }
+            float ox = 0.0F;
+            float oy = 0.0F;
+            float oz = 0.0F;
+            if (shader != null && shader.CHUNK_OFFSET != null) {
+                FloatBuffer values = shader.CHUNK_OFFSET.getFloatBuffer();
+                if (values != null && values.capacity() >= 3) {
+                    ox = values.get(0);
+                    oy = values.get(1);
+                    oz = values.get(2);
+                }
+            }
+            PendingChunk chunk = batch.obtain();
+            chunk.buffer = buffer;
+            chunk.remote = remoteBuffer;
+            chunk.snapshot = snapshot;
+            chunk.ox = ox;
+            chunk.oy = oy;
+            chunk.oz = oz;
+            HANDLED_DRAW.set(buffer);
+            return true;
+        } catch (Throwable t) {
+            logFailure("static buffer enqueue", t);
+            if (!RemoteEngine.get().failOpen()) {
+                HANDLED_DRAW.set(buffer);
+                return true;
+            }
+            return false;
+        }
+    }
+
+    /** Returns true when the draw() call for this buffer must be cancelled. */
+    public static boolean consumeStaticDrawHandled(VertexBuffer buffer) {
+        if (HANDLED_DRAW.get() == buffer) {
+            HANDLED_DRAW.remove();
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Sends all chunks collected for one render layer, writes status flags
+     * back to the vertex buffers, replays failed chunks locally when failOpen is
+     * on, and draws all successful entries in one GPU draw call.
+     */
+    public static void flushChunkBatch(Matrix4f modelView, Matrix4f projection) {
+        HANDLED_DRAW.remove();
+        ChunkBatch batch = CHUNK_BATCH.get();
+        if (!batch.active || batch.size == 0) {
+            return;
+        }
+        RenderType renderType = batch.renderType;
+        if (!RemoteEngine.get().isEnabled() || isBypassed() || !RenderSystem.isOnRenderThread()) {
+            replayStock(batch, null, 0);
+            batch.clear();
+            return;
+        }
+        boolean failOpen = RemoteEngine.get().failOpen();
+        try {
+            ResourceLocation texture = renderType == null ? null : textureOf(renderType);
+            boolean textured = texture != null;
+
+            Protocol.BatchRequest request = new Protocol.BatchRequest();
+            request.entries = new ArrayList<>(batch.size);
+            Minecraft minecraft = Minecraft.getInstance();
+            if (minecraft.getWindow() != null) {
+                request.viewportWidth = minecraft.getWindow().getWidth();
+                request.viewportHeight = minecraft.getWindow().getHeight();
+            }
+            request.flags = (textured ? 0 : Protocol.FLAG_OUTPUT_UNTEXTURED)
+                    | (RemoteEngine.get().responseCompression() ? 0 : Protocol.FLAG_RESPONSE_UNCOMPRESSED);
+            request.skyDarken = currentSkyDarken();
+            request.gamma = currentGamma();
+            request.colorModulator = RenderSystem.getShaderColor().clone();
+            request.modelView = matrixArray(modelView);
+            request.projection = matrixArray(projection);
+            request.texture = textured ? texture.toString() : "";
+            request.renderType = renderTypeName(renderType);
+
+            long epoch = RemoteEngine.get().connectionEpoch();
+            for (int i = 0; i < batch.size; i++) {
+                PendingChunk chunk = batch.pool[i];
+                Protocol.BatchEntry entry = chunk.entry;
+                entry.reset();
+                entry.meshId = chunk.remote.lanrender$meshId();
+                entry.meshRevision = chunk.remote.lanrender$revision();
+                entry.chunkOffsetX = chunk.ox;
+                entry.chunkOffsetY = chunk.oy;
+                entry.chunkOffsetZ = chunk.oz;
+                if (chunk.remote.lanrender$uploadedEpoch() != epoch
+                        || chunk.remote.lanrender$uploadedRevision() != entry.meshRevision) {
+                    fillInlineMesh(entry, chunk.snapshot);
+                    entry.flags |= Protocol.FLAG_BATCH_ENTRY_INLINE;
+                }
+                request.entries.add(entry);
+            }
+
+            Protocol.BatchResult result = RemoteEngine.get().drawBatch(request);
+            if (result == null || result.error) {
+                if (failOpen) {
+                    replayStock(batch, null, 0);
+                }
+                return;
+            }
+            if (result.entries.length != batch.size) {
+                logFailure("chunk batch", new IllegalStateException("entry count mismatch"));
+                if (failOpen) {
+                    replayStock(batch, null, 0);
+                }
+                return;
+            }
+            int expectedRecord = textured
+                    ? Protocol.OUTPUT_VERTEX_BYTES_TEXTURED
+                    : Protocol.OUTPUT_VERTEX_BYTES_UNTEXTURED;
+            if (result.recordBytes != expectedRecord) {
+                logFailure("chunk batch", new IllegalStateException("record size mismatch: " + result.recordBytes));
+                if (failOpen) {
+                    replayStock(batch, null, 0);
+                }
+                return;
+            }
+
+            int failedCount = 0;
+            for (int i = 0; i < batch.size; i++) {
+                PendingChunk chunk = batch.pool[i];
+                Protocol.BatchEntryResult entryResult = result.entries[i];
+                if (entryResult.status == Protocol.BatchEntryResult.STATUS_OK) {
+                    chunk.remote.lanrender$markUploaded(epoch, chunk.remote.lanrender$revision());
+                } else {
+                    // A missing/old mesh is uploaded again in the next batch.
+                    chunk.remote.lanrender$clearUploaded();
+                    batch.failedIndices[failedCount++] = i;
+                    if (entryResult.status == Protocol.BatchEntryResult.STATUS_ERROR) {
+                        logFailure("chunk mesh " + chunk.remote.lanrender$meshId(),
+                                new IllegalStateException(entryResult.message));
+                    }
+                }
+            }
+            if (failedCount > 0 && failOpen) {
+                replayStock(batch, batch.failedIndices, failedCount);
+            }
+            FastVertexRenderer.drawBatch(result, texture);
+        } catch (Throwable t) {
+            logFailure("chunk batch", t);
+            if (failOpen) {
+                replayStock(batch, null, 0);
+            }
+        } finally {
+            batch.clear();
+        }
+    }
+
+    /**
+     * Replays cancelled stock chunk draws on the local GPU. When entries is
+     * null all queued chunks are replayed; otherwise indices[0..count) selects
+     * a subset.
+     */
+    private static void replayStock(ChunkBatch batch, @Nullable int[] indices, int count) {
+        if (batch.size == 0 || (indices != null && count == 0)) {
+            return;
+        }
+        HANDLED_DRAW.remove();
+        boolean previousBypass = isBypassed();
+        setBypassed(true);
+        try {
+            ShaderInstance shader = RenderSystem.getShader();
+            if (shader != null) {
+                shader.apply();
+            }
+            int n = indices == null ? batch.size : count;
+            for (int k = 0; k < n; k++) {
+                PendingChunk chunk = batch.pool[indices == null ? k : indices[k]];
+                if (shader != null && shader.CHUNK_OFFSET != null) {
+                    shader.CHUNK_OFFSET.set(chunk.ox, chunk.oy, chunk.oz);
+                    shader.CHUNK_OFFSET.upload();
+                }
+                chunk.buffer.bind();
+                chunk.buffer.draw();
+            }
+        } catch (Throwable t) {
+            logFailure("stock replay", t);
+        } finally {
+            HANDLED_DRAW.remove();
+            setBypassed(previousBypass);
+        }
+    }
+
+    private static void fillInlineMesh(Protocol.BatchEntry entry, MeshSnapshot snapshot) {
+        entry.primitiveMode = snapshot.primitiveMode;
+        entry.indexMode = snapshot.indexMode;
+        entry.vertexCount = snapshot.vertexCount;
+        entry.vertexStride = snapshot.vertexStride;
+        entry.explicitIndexCount = snapshot.explicitIndexCount;
+        entry.elements = snapshot.elements.toArray(new Protocol.Element[0]);
+        entry.vertexData = snapshot.vertexData;
+        entry.indexData = snapshot.indexData;
+    }
+
+    // ---- immediate draws --------------------------------------------------------
+
     /**
      * Handles an immediate-mode BufferUploader call. Returns true when the
      * caller must close the mesh and cancel the original draw call.
@@ -102,11 +357,12 @@ public final class RemoteRenderer {
             if (state.vertexCount() <= 0) {
                 return false;
             }
+            if (state.vertexCount() < RemoteEngine.get().immediateMinVertices()) {
+                return false;
+            }
             RenderType renderType = currentRenderType();
             // Direct BufferUploader calls outside RenderType use custom shaders
             // and uniforms that the generic remote shader cannot reproduce.
-            // Keep simple vanilla-shader direct draws (for example GUI blits)
-            // and let everything else use the stock path.
             if (renderType == null && (!hasShader || !isSimpleImmediateShader(RenderSystem.getShader()))) {
                 return false;
             }
@@ -114,11 +370,7 @@ public final class RemoteRenderer {
             if (snapshot.vertexCount <= 0 || snapshot.vertexStride <= 0 || snapshot.vertexData.length == 0) {
                 return false;
             }
-            // 1.21.1 renders Mode.LINES and Mode.LINE_STRIP as triangle pairs
-            // expanded by the rendertype_lines shader. Those raw triangles
-            // collapse without that shader, so keep wide lines on the stock
-            // path. DEBUG_LINES and DEBUG_LINE_STRIP are true GL lines and are
-            // still offloaded.
+            // Mode.LINES/LINE_STRIP are expanded by rendertype_lines; keep them local.
             if ("LINES".equals(snapshot.primitiveMode) || "LINE_STRIP".equals(snapshot.primitiveMode)) {
                 return false;
             }
@@ -146,12 +398,15 @@ public final class RemoteRenderer {
                     snapshot, modelView, projection, 0.0F, 0.0F, 0.0F,
                     textured ? texture : null, renderTypeName(renderType),
                     colorModulator, skyDarken, gamma);
+            if (!RemoteEngine.get().responseCompression()) {
+                request.flags |= Protocol.FLAG_RESPONSE_UNCOMPRESSED;
+            }
 
             Protocol.DrawResult result = RemoteEngine.get().draw(request);
             if (result == null || result.error) {
                 return !RemoteEngine.get().failOpen();
             }
-            drawRemote(result, textured ? texture : null);
+            FastVertexRenderer.drawSingle(result, textured ? texture : null);
             return true;
         } catch (Throwable t) {
             logFailure("immediate draw", t);
@@ -159,91 +414,7 @@ public final class RemoteRenderer {
         }
     }
 
-    /** Handles a static VertexBuffer drawn inside renderSectionLayer (chunk terrain). */
-    public static boolean handleStaticDraw(VertexBuffer buffer, @Nullable ShaderInstance shader) {
-        RenderType renderType = currentRenderType();
-        if (renderType == null || isTranslucentChunkLayer(renderType)) {
-            // Sky, stars, clouds and other static buffers outside chunk layers
-            // keep the stock path because their extra shader state is custom.
-            // Translucent chunk layers are sorted by a later index-buffer
-            // upload that the snapshot does not track, so they also stay local.
-            return false;
-        }
-        float ox = 0.0F;
-        float oy = 0.0F;
-        float oz = 0.0F;
-        if (shader != null && shader.CHUNK_OFFSET != null) {
-            Uniform chunkOffset = shader.CHUNK_OFFSET;
-            FloatBuffer values = chunkOffset.getFloatBuffer();
-            if (values != null && values.capacity() >= 3) {
-                ox = values.get(0);
-                oy = values.get(1);
-                oz = values.get(2);
-            }
-        }
-        return handleStaticInternal(
-                buffer, matrixArray(RenderSystem.getModelViewMatrix()),
-                matrixArray(RenderSystem.getProjectionMatrix()), ox, oy, oz, renderType);
-    }
-
-    /** Handles a static VertexBuffer drawn with explicit matrices inside a chunk layer. */
-    public static boolean handleStaticDrawWithShader(VertexBuffer buffer, Matrix4f modelView, Matrix4f projection,
-                                                     @Nullable ShaderInstance shader) {
-        RenderType renderType = currentRenderType();
-        if (renderType == null || isTranslucentChunkLayer(renderType)) {
-            return false;
-        }
-        return handleStaticInternal(buffer, matrixArray(modelView), matrixArray(projection), 0.0F, 0.0F, 0.0F, renderType);
-    }
-
-    private static boolean handleStaticInternal(VertexBuffer buffer, float[] modelView, float[] projection,
-                                                float ox, float oy, float oz, RenderType renderType) {
-        if (isBypassed() || !RemoteEngine.get().isEnabled() || !RenderSystem.isOnRenderThread()) {
-            return false;
-        }
-        try {
-            RemoteVertexBuffer remoteBuffer = (RemoteVertexBuffer) (Object) buffer;
-            MeshSnapshot snapshot = remoteBuffer.lanrender$snapshot();
-            if (snapshot == null || snapshot.vertexCount <= 0 || snapshot.vertexData.length == 0) {
-                return false;
-            }
-            if ("LINES".equals(snapshot.primitiveMode) || "LINE_STRIP".equals(snapshot.primitiveMode)) {
-                return false;
-            }
-
-            ResourceLocation texture = textureOf(renderType);
-            boolean textured = texture != null;
-            float[] colorModulator = RenderSystem.getShaderColor().clone();
-            float skyDarken = currentSkyDarken();
-            float gamma = currentGamma();
-            String textureName = textured ? texture.toString() : "";
-            String renderTypeName = renderTypeName(renderType);
-
-            StaticCacheKey key = new StaticCacheKey(
-                    modelView, projection, colorModulator, ox, oy, oz, skyDarken, gamma, textureName, renderTypeName);
-            Protocol.DrawResult result = null;
-            if (key.equals(remoteBuffer.lanrender$cachedKey())) {
-                result = remoteBuffer.lanrender$cachedResult();
-            }
-            if (result == null) {
-                Protocol.DrawRequest request = buildRequest(
-                        snapshot, modelView, projection, ox, oy, oz,
-                        textured ? texture : null, renderTypeName, colorModulator, skyDarken, gamma);
-                result = RemoteEngine.get().draw(request);
-                if (result == null || result.error) {
-                    return !RemoteEngine.get().failOpen();
-                }
-                remoteBuffer.lanrender$cache(key, result);
-            }
-            drawRemote(result, textured ? texture : null);
-            return true;
-        } catch (Throwable t) {
-            logFailure("static buffer draw", t);
-            return !RemoteEngine.get().failOpen();
-        }
-    }
-
-    // ---- request building -------------------------------------------------------
+    // ---- request helpers --------------------------------------------------------
 
     private static Protocol.DrawRequest buildRequest(MeshSnapshot snapshot, float[] modelView, float[] projection,
                                                      float ox, float oy, float oz, @Nullable ResourceLocation texture,
@@ -310,83 +481,6 @@ public final class RemoteRenderer {
         return renderType == null ? "" : renderType.toString();
     }
 
-    // ---- drawing the receiver's result ------------------------------------------
-
-    /**
-     * Uploads returned NDC vertices through the vanilla buffer path while
-     * bypassing the offload hook, using identity matrices and a simple
-     * position/color/(texture) shader. Existing GL blend/depth/cull state set
-     * by the RenderType stays active for this draw.
-     */
-    private static void drawRemote(Protocol.DrawResult result, @Nullable ResourceLocation texture) {
-        if (result.vertexCount <= 0 || result.vertexData.length == 0) {
-            return;
-        }
-        boolean textured = texture != null;
-        VertexFormat.Mode mode = result.outputMode == Protocol.OUT_LINES
-                ? VertexFormat.Mode.DEBUG_LINES : VertexFormat.Mode.TRIANGLES;
-        VertexFormat format = textured ? DefaultVertexFormat.POSITION_TEX_COLOR : DefaultVertexFormat.POSITION_COLOR;
-
-        Matrix4f savedProjection = new Matrix4f(RenderSystem.getProjectionMatrix());
-        VertexSorting savedSorting = RenderSystem.getVertexSorting();
-        ShaderInstance savedShader = RenderSystem.getShader();
-        float[] savedColor = RenderSystem.getShaderColor().clone();
-        int savedTextureId = RenderSystem.getShaderTexture(0);
-        ResourceLocation savedTrackedTexture = trackedTexture();
-        Matrix4fStack stack = RenderSystem.getModelViewStack();
-        boolean previousBypass = isBypassed();
-
-        BYPASS.set(Boolean.TRUE);
-        stack.pushMatrix();
-        try {
-            stack.identity();
-            RenderSystem.applyModelViewMatrix();
-            RenderSystem.setProjectionMatrix(IDENTITY, savedSorting);
-            RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
-            RenderSystem.setShader(textured
-                    ? GameRenderer::getPositionTexColorShader
-                    : GameRenderer::getPositionColorShader);
-            if (textured) {
-                RenderSystem.setShaderTexture(0, texture);
-            }
-
-            BufferBuilder builder = Tesselator.getInstance().begin(mode, format);
-            ByteBuffer data = ByteBuffer.wrap(result.vertexData).order(ByteOrder.LITTLE_ENDIAN);
-            for (int i = 0; i < result.vertexCount; i++) {
-                int base = i * Protocol.OUTPUT_VERTEX_BYTES;
-                float x = data.getFloat(base);
-                float y = data.getFloat(base + 4);
-                float z = data.getFloat(base + 8);
-                float u = data.getFloat(base + 12);
-                float v = data.getFloat(base + 16);
-                int r = data.get(base + 20) & 0xFF;
-                int g = data.get(base + 21) & 0xFF;
-                int b = data.get(base + 22) & 0xFF;
-                int a = data.get(base + 23) & 0xFF;
-                VertexConsumer consumer = builder.addVertex(x, y, z);
-                if (textured) {
-                    consumer.setUv(u, v);
-                }
-                consumer.setColor(r, g, b, a);
-            }
-            BufferUploader.drawWithShader(builder.buildOrThrow());
-        } finally {
-            stack.popMatrix();
-            RenderSystem.applyModelViewMatrix();
-            RenderSystem.setProjectionMatrix(savedProjection, savedSorting);
-            RenderSystem.setShaderColor(savedColor[0], savedColor[1], savedColor[2], savedColor[3]);
-            if (savedShader != null) {
-                RenderSystem.setShader(() -> savedShader);
-            }
-            RenderSystem._setShaderTexture(0, savedTextureId);
-            // _setShaderTexture(int, int) clears the tracked location in the
-            // RenderSystem mixin; put the previous location back for direct
-            // draws that reuse the previous texture binding.
-            TRACKED_TEXTURE.set(savedTrackedTexture);
-            BYPASS.set(previousBypass);
-        }
-    }
-
     private static float currentSkyDarken() {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.level != null) {
@@ -406,7 +500,7 @@ public final class RemoteRenderer {
         return 0.0F;
     }
 
-    private static void logFailure(String what, Throwable t) {
+    static void logFailure(String what, Throwable t) {
         long now = System.nanoTime() / 1_000_000L;
         if (now - lastErrorLogMs >= 10_000L) {
             lastErrorLogMs = now;
@@ -414,62 +508,46 @@ public final class RemoteRenderer {
         }
     }
 
-    // ---- cache key for static buffers -------------------------------------------
+    private static final class PendingChunk {
+        VertexBuffer buffer;
+        RemoteVertexBuffer remote;
+        MeshSnapshot snapshot;
+        float ox;
+        float oy;
+        float oz;
+        final Protocol.BatchEntry entry = new Protocol.BatchEntry();
+    }
 
-    public static final class StaticCacheKey {
-        private final float[] modelView;
-        private final float[] projection;
-        private final float[] colorModulator;
-        private final float ox;
-        private final float oy;
-        private final float oz;
-        private final float skyDarken;
-        private final float gamma;
-        private final String texture;
-        private final String renderType;
+    private static final class ChunkBatch {
+        boolean active;
+        RenderType renderType;
+        PendingChunk[] pool = new PendingChunk[256];
+        int[] failedIndices = new int[256];
+        int size;
 
-        StaticCacheKey(float[] modelView, float[] projection, float[] colorModulator,
-                       float ox, float oy, float oz, float skyDarken, float gamma,
-                       String texture, String renderType) {
-            this.modelView = modelView;
-            this.projection = projection;
-            this.colorModulator = colorModulator;
-            this.ox = ox;
-            this.oy = oy;
-            this.oz = oz;
-            this.skyDarken = skyDarken;
-            this.gamma = gamma;
-            this.texture = texture;
-            this.renderType = renderType;
+        PendingChunk obtain() {
+            if (size == pool.length) {
+                pool = Arrays.copyOf(pool, pool.length * 2);
+                failedIndices = new int[pool.length];
+            }
+            PendingChunk chunk = pool[size];
+            if (chunk == null) {
+                chunk = new PendingChunk();
+                pool[size] = chunk;
+            }
+            size++;
+            return chunk;
         }
 
-        @Override
-        public boolean equals(Object other) {
-            if (this == other) {
-                return true;
+        void clear() {
+            for (int i = 0; i < size; i++) {
+                PendingChunk chunk = pool[i];
+                chunk.buffer = null;
+                chunk.remote = null;
+                chunk.snapshot = null;
+                chunk.entry.reset();
             }
-            if (!(other instanceof StaticCacheKey key)) {
-                return false;
-            }
-            return Float.compare(ox, key.ox) == 0
-                    && Float.compare(oy, key.oy) == 0
-                    && Float.compare(oz, key.oz) == 0
-                    && Float.compare(skyDarken, key.skyDarken) == 0
-                    && Float.compare(gamma, key.gamma) == 0
-                    && Arrays.equals(modelView, key.modelView)
-                    && Arrays.equals(projection, key.projection)
-                    && Arrays.equals(colorModulator, key.colorModulator)
-                    && texture.equals(key.texture)
-                    && renderType.equals(key.renderType);
-        }
-
-        @Override
-        public int hashCode() {
-            int result = Objects.hash(ox, oy, oz, skyDarken, gamma, texture, renderType);
-            result = 31 * result + Arrays.hashCode(modelView);
-            result = 31 * result + Arrays.hashCode(projection);
-            result = 31 * result + Arrays.hashCode(colorModulator);
-            return result;
+            size = 0;
         }
     }
 }
