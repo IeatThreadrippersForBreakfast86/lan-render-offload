@@ -5,13 +5,14 @@ to the mod for standalone play on the Lubuntu A8 laptop (`enabled=false`).
 Both connected web scraper integrations were used for the research: **Exa**
 (search, answer and page contents) and **Firecrawl** (search and page scrape).
 
-> **Sodium note:** The local performance engine in
-> [`docs/PERFORMANCE_ENGINE.md`](PERFORMANCE_ENGINE.md) now bundles Sodium
-> 0.8.15 and support mods for local play. Sodium normal renders terrain.
-> `RemoteEngine` detects Sodium or Embeddium and turns the compact terrain
-> path and LAN offload hooks off; `LevelRendererMixin` injectors use
-> `require = 0` because Sodium overwrites `renderSectionLayer`. The compact
-> terrain path below still runs when Sodium/Embeddium is not installed.
+> **Custom engine note:** The LanRender mod now contains its own custom local
+> engine. The offline package does not install Sodium or support mods. The
+> compact terrain path below, plus adaptive upload pacing and background
+> throttle from [`docs/PERFORMANCE_ENGINE.md`](PERFORMANCE_ENGINE.md), are the
+> local engine. `RemoteEngine` still detects Sodium or Embeddium if another
+> install adds it, and turns the compact terrain path and LAN offload hooks
+> off; `LevelRendererMixin` injectors use `require = 0` because Sodium
+> overwrites `renderSectionLayer`.
 
 ## 1. Research findings
 
@@ -115,13 +116,20 @@ three alpha cutoffs: none for solid, `0.1` for cutout, `0.5` for cutout_mipped.
 {
   "enabled": false,
   "localOptimizations": true,
-  "localTerrainBatching": true
+  "localTerrainBatching": true,
+  "backgroundThrottle": true,
+  "adaptiveUploadBudget": true,
+  "uploadBudgetKiB": 2048
 }
 ```
 
 - `localOptimizations`: master switch for the local fast path.
 - `localTerrainBatching`: enables the compact region/multi-draw terrain path.
-- Set either to `false` to return to pure stock local rendering.
+- `backgroundThrottle`: pauses world drawing while the window has no focus.
+- `adaptiveUploadBudget`: shrinks the upload budget when frames get slow.
+- `uploadBudgetKiB`: fast-frame upload budget for compact terrain pages.
+- Set `localOptimizations` or `localTerrainBatching` to `false` to return to
+  pure stock local rendering.
 - Restart the game after changing the config. A new version of
   `lanrender-0.2.0.jar` can replace the old jar in the Prism instance
   `minecraft/mods` folder.
