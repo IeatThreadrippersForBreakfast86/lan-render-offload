@@ -17,10 +17,15 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * Marks one chunk terrain layer, collects its chunk VertexBuffer draws, and
  * flushes them as a single receiver batch right before the stock shader loop
  * is torn down.
+ *
+ * <p>Sodium and Embeddium overwrite {@code renderSectionLayer}. The injectors
+ * use require = 0 so the game still starts when that method is replaced; the
+ * engine guard in RemoteEngine turns these hooks off when an external terrain
+ * renderer is present.</p>
  */
 @Mixin(LevelRenderer.class)
 public abstract class LevelRendererMixin {
-    @Inject(method = "renderSectionLayer", at = @At("HEAD"))
+    @Inject(method = "renderSectionLayer", at = @At("HEAD"), require = 0)
     private void lanrender$beforeSectionLayer(RenderType renderType, double x, double y, double z,
                                               Matrix4f modelView, Matrix4f projection, CallbackInfo ci) {
         RemoteRenderer.pushRenderType(renderType);
@@ -33,7 +38,7 @@ public abstract class LevelRendererMixin {
      * weak sender GPU driver does not do one bind per chunk per layer.
      */
     @Redirect(method = "renderSectionLayer",
-            at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/vertex/VertexBuffer;bind()V"))
+            at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/vertex/VertexBuffer;bind()V"), require = 0)
     private void lanrender$bindChunkBuffer(VertexBuffer buffer) {
         if (!RemoteRenderer.enqueueChunkDraw(buffer, RenderSystem.getShader())) {
             buffer.bind();
@@ -43,13 +48,13 @@ public abstract class LevelRendererMixin {
     @Inject(method = "renderSectionLayer",
             at = @At(value = "INVOKE",
                     target = "Lnet/minecraft/client/renderer/ShaderInstance;clear()V",
-                    shift = At.Shift.BEFORE))
+                    shift = At.Shift.BEFORE), require = 0)
     private void lanrender$flushSectionLayer(RenderType renderType, double x, double y, double z,
                                              Matrix4f modelView, Matrix4f projection, CallbackInfo ci) {
         RemoteRenderer.flushChunkBatch(modelView, projection);
     }
 
-    @Inject(method = "renderSectionLayer", at = @At("RETURN"))
+    @Inject(method = "renderSectionLayer", at = @At("RETURN"), require = 0)
     private void lanrender$afterSectionLayer(RenderType renderType, double x, double y, double z,
                                              Matrix4f modelView, Matrix4f projection, CallbackInfo ci) {
         LocalTerrainRenderer.endLayer();

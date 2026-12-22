@@ -3,6 +3,7 @@ package dev.lanrender.net;
 import dev.lanrender.LanRenderConfig;
 import dev.lanrender.LanRenderMod;
 import dev.lanrender.protocol.Protocol;
+import net.neoforged.fml.ModList;
 
 import java.io.IOException;
 import java.util.concurrent.atomic.AtomicLong;
@@ -38,6 +39,7 @@ public final class RemoteEngine {
     private volatile boolean responseCompressionCache = true;
     private volatile int immediateMinVerticesCache = 4096;
     private volatile boolean localTerrainEnabledCache;
+    private volatile boolean externalTerrainRendererCache;
 
     private RemoteEngine() {
     }
@@ -52,13 +54,15 @@ public final class RemoteEngine {
             this.config = newConfig;
             this.nextConnectAttempt = 0L;
             this.lastErrorLog = 0L;
+            this.externalTerrainRendererCache = hasExternalTerrainRenderer();
             this.offloadEnabled = newConfig.enabled && newConfig.receiverHost != null
-                    && !newConfig.receiverHost.isBlank();
+                    && !newConfig.receiverHost.isBlank() && !this.externalTerrainRendererCache;
             this.failOpenCache = newConfig.failOpen;
             this.responseCompressionCache = newConfig.responseCompression;
             this.immediateMinVerticesCache = Math.max(0, newConfig.immediateMinVertices);
             this.localTerrainEnabledCache = !this.offloadEnabled
-                    && newConfig.localOptimizations && newConfig.localTerrainBatching;
+                    && newConfig.localOptimizations && newConfig.localTerrainBatching
+                    && !this.externalTerrainRendererCache;
         }
     }
 
@@ -87,6 +91,11 @@ public final class RemoteEngine {
     /** Local compact terrain path: offload is off and both local toggles are on. */
     public boolean localTerrainEnabled() {
         return localTerrainEnabledCache;
+    }
+
+    /** True when Sodium or Embeddium is installed and owns terrain rendering. */
+    public boolean externalTerrainRenderer() {
+        return externalTerrainRendererCache;
     }
 
     /** Incremented on every successful connect; receiver mesh cache is per connection. */
@@ -272,6 +281,16 @@ public final class RemoteEngine {
 
     private static long now() {
         return System.nanoTime() / 1_000_000L;
+    }
+
+    private static boolean hasExternalTerrainRenderer() {
+        try {
+            ModList modList = ModList.get();
+            return modList != null
+                    && (modList.isLoaded("sodium") || modList.isLoaded("embeddium"));
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     public String statusLine() {

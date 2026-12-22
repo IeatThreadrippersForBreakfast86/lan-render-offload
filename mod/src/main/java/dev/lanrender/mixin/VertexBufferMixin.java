@@ -37,16 +37,16 @@ public abstract class VertexBufferMixin implements RemoteVertexBuffer {
 
     @Inject(method = "upload", at = @At("HEAD"))
     private void lanrender$captureUpload(MeshData meshData, CallbackInfo ci) {
-        // Chunk section meshes are uploaded outside any RenderType.draw()
-        // call. Uploads made while a RenderType is active belong to immediate
-        // BufferUploader draws and must not be cached as static meshes.
-        if (RemoteRenderer.isBypassed() || RemoteRenderer.currentRenderType() != null) {
-            return;
-        }
         RemoteEngine engine = RemoteEngine.get();
         boolean offload = engine.isEnabled();
         boolean local = !offload && engine.localTerrainEnabled();
         if (!offload && !local) {
+            return;
+        }
+        // Chunk section meshes are uploaded outside any RenderType.draw()
+        // call. Uploads made while a RenderType is active belong to immediate
+        // BufferUploader draws and must not be cached as static meshes.
+        if (RemoteRenderer.isBypassed() || (offload && RemoteRenderer.currentRenderType() != null)) {
             return;
         }
         // Drop the old local terrain slot before the mesh revision changes.

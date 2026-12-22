@@ -28,8 +28,13 @@ public final class LanRenderClient {
             RemoteEngine.get().disconnect();
             LocalTerrainRenderer.requestReset();
         });
-        LanRenderMod.LOGGER.info("LAN Render Offload ready: receiver={}:{} enabled={} failOpen={} compression={} responseCompression={} immediateMinVertices={} localOptimizations={} localTerrainBatching={}",
+        boolean externalTerrainRenderer = RemoteEngine.get().externalTerrainRenderer();
+        LanRenderMod.LOGGER.info("LAN Render Offload ready: receiver={}:{} enabled={} failOpen={} compression={} responseCompression={} immediateMinVertices={} localOptimizations={} localTerrainBatching={} externalTerrainRenderer={}",
                 config.receiverHost, config.receiverPort, config.enabled, config.failOpen, config.compression,
-                config.responseCompression, config.immediateMinVertices, config.localOptimizations, config.localTerrainBatching);
+                config.responseCompression, config.immediateMinVertices, config.localOptimizations,
+                config.localTerrainBatching, externalTerrainRenderer);
+        if (externalTerrainRenderer) {
+            LanRenderMod.LOGGER.info("Sodium/Embeddium detected: the external renderer draws terrain; LanRender offload and local terrain hooks are off.");
+        }
     }
 }
