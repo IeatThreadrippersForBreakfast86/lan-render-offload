@@ -21,7 +21,8 @@ func usage() {
 
 Builds a complete offline Prism instance for Minecraft 1.21.1, LWJGL 3.3.3,
 NeoForge 21.1.268, LanRender 0.2.0 and Java 21 (Linux x64), then serves it to
-the A8 PC over LAN. Prism then needs no internet or downloads on the A8 PC.
+the Lubuntu laptop (A8) over LAN. Prism then needs no internet or downloads on
+the Lubuntu laptop.
 
 Usage:
   prism-offline run   [-mod lanrender-0.2.0.jar] [-out prism-pack] [-port 25571] [-token change-me] [-host IP]
@@ -83,9 +84,9 @@ func addServeFlags(fs *flag.FlagSet, o *serveOptions) {
 	if defaultToken == "" {
 		defaultToken = "change-me"
 	}
-	fs.StringVar(&o.Host, "host", "", "laptop IPv4 address or name written into the A8 installer")
-	fs.IntVar(&o.Port, "port", 25571, "TCP port for the package server")
-	fs.StringVar(&o.Token, "token", defaultToken, "receiver token written into the A8 config")
+	fs.StringVar(&o.Host, "host", "", "Windows 11 PC IPv4 address or name written into the Lubuntu laptop installer")
+	fs.IntVar(&o.Port, "port", 25571, "TCP port for the package server on the Windows 11 PC")
+	fs.StringVar(&o.Token, "token", defaultToken, "receiver token written into the Lubuntu laptop config")
 }
 
 func cmdBuild(args []string) error {

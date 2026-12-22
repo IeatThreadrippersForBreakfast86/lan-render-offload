@@ -119,7 +119,7 @@ func servePackage(ctx context.Context, opts serveOptions) error {
 	}
 	primary, all := detectLANIPs(opts.Host)
 	if !hostPattern.MatchString(primary) {
-		return fmt.Errorf("invalid host for the A8 installer: %q", primary)
+		return fmt.Errorf("invalid host for the Lubuntu laptop installer: %q", primary)
 	}
 	serverURL := fmt.Sprintf("http://%s:%d", primary, opts.Port)
 	script := renderInstallScript(serverURL, primary, opts.Token)
@@ -127,7 +127,7 @@ func servePackage(ctx context.Context, opts serveOptions) error {
 		return errors.New("internal error: install script still has placeholders")
 	}
 	if opts.Host == "" && primary == "127.0.0.1" {
-		log.Printf("warning: no LAN IPv4 address was found; use -host <laptop-ip> if the A8 cannot connect")
+		log.Printf("warning: no LAN IPv4 address was found; use -host <windows-pc-ip> if the Lubuntu laptop cannot connect")
 	}
 
 	urlBase := "http://" + primary + ":" + strconv.Itoa(opts.Port)
@@ -147,14 +147,14 @@ func servePackage(ctx context.Context, opts serveOptions) error {
 		fmt.Fprintf(&b, "LAN Render offline Prism package\n\n")
 		fmt.Fprintf(&b, "Package: %s (%.0f MiB)\n", filepath.Base(tarPath), float64(st.Size())/(1024*1024))
 		fmt.Fprintf(&b, "Receiver default: %s:25570, token %s\n\n", primary, opts.Token)
-		fmt.Fprintf(&b, "On the A8 PC (Lubuntu, same LAN), close Prism and run:\n")
+		fmt.Fprintf(&b, "On the Lubuntu laptop (A8, same LAN), close Prism and run:\n")
 		fmt.Fprintf(&b, "  curl -fsSL %s/install-a8.sh -o install-a8.sh\n", urlBase)
 		fmt.Fprintf(&b, "  bash install-a8.sh\n\n")
 		if len(all) > 1 {
 			fmt.Fprintf(&b, "Other IPv4 addresses on this PC: %s\n", strings.Join(all[1:], ", "))
-			fmt.Fprintf(&b, "If %s is not reachable from the A8, use the right address for -host and the URL.\n", primary)
+			fmt.Fprintf(&b, "If %s is not reachable from the Lubuntu laptop, use the right address for -host and the URL.\n", primary)
 		}
-		fmt.Fprintf(&b, "Keep this server running until the A8 download ends.\n")
+		fmt.Fprintf(&b, "Keep this server running until the download on the Lubuntu laptop ends.\n")
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = io.WriteString(w, b.String())
@@ -200,15 +200,15 @@ func servePackage(ctx context.Context, opts serveOptions) error {
 	fmt.Println()
 	fmt.Println("LAN Render offline Prism server")
 	fmt.Printf("Package: %s (%.0f MiB)\n", tarPath, float64(st.Size())/(1024*1024))
-	fmt.Printf("Token written into the A8 config: %s\n", opts.Token)
+	fmt.Printf("Token written into the Lubuntu laptop config: %s\n", opts.Token)
 	fmt.Println()
-	fmt.Println("On the A8 PC (same LAN), close Prism and run:")
+	fmt.Println("On the Lubuntu laptop (A8, same LAN), close Prism and run:")
 	fmt.Printf("  curl -fsSL %s/install-a8.sh -o install-a8.sh\n", urlBase)
 	fmt.Println("  bash install-a8.sh")
 	fmt.Println()
 	if len(all) > 1 {
 		fmt.Printf("Other IPv4 addresses on this PC: %s\n", strings.Join(all[1:], ", "))
-		fmt.Println("If the first address does not work from the A8, start the server with -host <address>.")
+		fmt.Println("If the first address does not work from the Lubuntu laptop, start the server with -host <address>.")
 	}
 	fmt.Println("If Windows Firewall asks, allow the app on private networks.")
 	fmt.Println("Port 25571 is used for this package server; the render receiver uses port 25570.")

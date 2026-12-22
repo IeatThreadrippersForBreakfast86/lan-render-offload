@@ -1,9 +1,10 @@
 # LAN Render Kit (Android)
 
-An Android 8.0+ app for the case where the Windows 11 laptop has no internet.
-The phone downloads everything for the offline Prism instance and writes one
-kit ZIP. On the laptop the ZIP is unzipped and `START-HERE.bat` serves the
-package to the A8 over LAN.
+An Android 8.0+ app for the case where the **Lubuntu laptop** needs an offline
+Prism instance and the **Windows 11 PC** has no internet to download the game
+files. The phone downloads everything and writes one kit ZIP. On the Windows 11
+PC the ZIP is unzipped and `START-HERE.bat` serves the package to the Lubuntu
+laptop over LAN.
 
 ## What the app does
 
@@ -19,7 +20,7 @@ package to the A8 over LAN.
    - the kit text files and Windows binaries, the mod jar and
      `data/client.lzma` from the NeoForge installer (in APK assets).
 3. The ZIP contains `lanrender-offline/prism-pack.tar` (stored without extra
-   compression) and the laptop files:
+   compression) and the Windows 11 PC kit files:
 
    ```
    lanrender-offline/
@@ -31,10 +32,12 @@ package to the A8 over LAN.
      prism-pack.tar
    ```
 
-The A8 installer (`install-a8.sh`, served by `prism-offline.exe`) copies the
-files into Prism and runs five NeoForge processors locally with the bundled
+The install script (`install-a8.sh`, served by `prism-offline.exe` from the
+Windows 11 PC) runs on the Lubuntu laptop. It copies the files into Prism on
+the Lubuntu laptop and runs five NeoForge processors locally with the bundled
 Java 21. It does not run `DOWNLOAD_MOJMAPS`; the Mojang mappings file is in the
-kit. The Windows laptop and the A8 need no internet.
+kit. The Windows 11 PC (package server and receiver) and the Lubuntu laptop
+need no internet during install or play.
 
 ## Build
 

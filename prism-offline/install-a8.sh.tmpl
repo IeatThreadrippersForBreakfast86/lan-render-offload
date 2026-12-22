@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Install the offline "LAN Render 1.21.1" Prism instance on the A8 PC.
-# The prism-offline server on the Windows laptop serves this script and the package.
+# Install the offline "LAN Render 1.21.1" Prism instance on the Lubuntu laptop (A8 PC).
+# The prism-offline server on the Windows 11 PC serves this script and the package.
 # Needs only bash, curl (or wget), tar and the bundled Java 21 runtime.
-# No internet access on the A8 PC is needed.
+# No internet access on the Lubuntu laptop is needed.
 set -euo pipefail
 
 DEFAULT_SERVER='__SERVER_URL__'
@@ -147,7 +147,7 @@ TARBALL="$CACHE_DIR/prism-pack.tar"
 UNPACK="$CACHE_DIR/unpack"
 
 echo "Downloading the Prism package from $SERVER_URL ..."
-echo "The package is about 1.1 GB. Keep the laptop server running until this ends."
+echo "The package is about 1.1 GB. Keep the package server on the Windows 11 PC running until this ends."
 download "$SERVER_URL/prism-pack.tar" "$TARBALL"
 if [ ! -s "$TARBALL" ]; then
   echo "Download failed: $TARBALL is empty." >&2
@@ -370,7 +370,7 @@ echo "Done. The offline instance is installed."
 echo
 echo "Next steps:"
 echo "  1. Start Prism Launcher. Close it first if it was open."
-echo "  2. On the laptop, start the render receiver with run-receiver.bat (token: $TOKEN)."
+echo "  2. On the Windows 11 PC, start the render receiver with run-receiver.bat (token: $TOKEN)."
 echo "  3. Select \"LAN Render 1.21.1\" in Prism, then open Launch and click Launch Offline."
 echo "  4. Open a single-player world."
 echo

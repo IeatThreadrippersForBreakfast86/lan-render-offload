@@ -1,18 +1,21 @@
 # LAN Render Offload
 
 LAN Render Offload is a Minecraft **1.21.1 NeoForge** client mod and a set of
-tools that move render math from a weak game PC to a stronger PC on the same
-LAN. The weak PC keeps drawing the final triangles. The stronger PC does the
-model-view math, projection, clipping, color modulation, approximate lighting
-and vertex assembly.
+tools that move render calculations from a **Lubuntu laptop** to a stronger PC
+on the same LAN. The Windows 11 PC does all render math and returns the
+finished chunk mesh. The Lubuntu laptop only uploads the returned vertices and
+draws the final triangles.
 
-The main target pair is an **AMD A8-6410** Lubuntu PC (the game PC) and a
-**Windows 11** laptop with an **i7-12700K + RTX 3060** (the receiver PC).
+The main target pair is a **laptop running Lubuntu** with an **AMD A8-6410**
+(the game PC) and a **Windows 11 PC** with an **i7-12700K + RTX 3060** and
+**64 GB DDR5** (the receiver PC). This document also calls the Lubuntu laptop
+the **A8 laptop**.
 
-The project also solves a delivery problem: the Windows laptop may have **no
-internet**. An Android app downloads a complete offline Prism setup on a phone,
-writes one ZIP, and the laptop serves that ZIP to the A8 over the LAN. After
-that, neither the laptop nor the A8 needs internet to install Prism or play.
+The project also solves a delivery problem: the Lubuntu laptop may have **no
+internet**, so Prism cannot download its files there. An Android app downloads
+a complete offline Prism setup on a phone, writes one ZIP, and the Windows 11
+PC serves that ZIP to the Lubuntu laptop over the LAN. After that, the Lubuntu
+laptop needs no internet to install Prism or play.
 
 Current versions and targets:
 
@@ -35,12 +38,12 @@ For the full wire format, see [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
 
 The project has two linked goals.
 
-### Move render math off a weak PC
+### Move render calculations to the Windows 11 PC
 
-Minecraft on the A8 computes and submits a large amount of geometry every
-frame. LAN Render Offload lets the mod collect that geometry, send it over TCP
-to the receiver on the laptop, and draw the vertices that come back. The
-receiver does the heavy CPU math:
+Minecraft on the Lubuntu laptop has a large amount of geometry every frame.
+LAN Render Offload lets the mod collect that geometry, send it over TCP to the
+receiver on the Windows 11 PC, and draw the finished chunk mesh that comes
+back. The Windows 11 PC does all the calculations:
 
 - Combines model-view and projection matrices.
 - Transforms chunk vertices in double precision.
@@ -49,22 +52,27 @@ receiver does the heavy CPU math:
 - Applies color modulation and approximate lightmap/sky/gamma lighting.
 - Assembles one combined vertex buffer in chunk draw order.
 
-The A8 GPU still presents the final triangles, so the mod keeps Minecraft's
-normal blend, depth, cull and cutout state. The work moved to the laptop is the
-per-frame geometry and vertex processing that is expensive on the A8-6410.
+The returned chunk mesh goes to the Lubuntu laptop GPU, which only uploads and
+draws the final triangles. The mod keeps Minecraft's normal blend, depth, cull
+and cutout state. The per-frame geometry and vertex processing that is
+expensive on the A8-6410 runs on the Windows 11 PC.
 
-### Deliver an offline Prism instance to an internet-free laptop and A8
+### Deliver an offline Prism instance to the Lubuntu laptop
 
-The Android app **LAN Render Kit** does all internet downloads on a phone. It
-downloads Minecraft 1.21.1, LWJGL 3.3.3, NeoForge 21.1.268, the asset index and
-all asset objects, the Linux x64 Java 21 runtime, the LanRender mod and the
-data needed to build the patched NeoForge client files. It writes one kit ZIP.
+Prism and Minecraft run on the Lubuntu laptop. When that laptop has no
+internet, Prism cannot download its game files. The Android app **LAN Render
+Kit** does all internet downloads on a phone. It downloads Minecraft 1.21.1,
+LWJGL 3.3.3, NeoForge 21.1.268, the asset index and all asset objects, the
+Linux x64 Java 21 runtime, the LanRender mod and the data needed to build the
+patched NeoForge client files. It writes one kit ZIP.
 
-On the laptop, the kit contains a Windows package server. The server offers the
-package and an install script to the A8 over the LAN. The A8 script copies the
-files into Prism and builds the remaining NeoForge client files locally with
-the bundled Java 21. Prism then has every library, asset, mapping and patched
-client jar on disk, so it can launch the instance offline.
+The kit contains the files for a Windows package server. The Windows 11 PC runs
+that server, which offers the package and an install script to the Lubuntu
+laptop over the LAN. The install script runs on the Lubuntu laptop, copies the
+files into Prism there, and builds the remaining NeoForge client files locally
+with the bundled Java 21. Prism on the Lubuntu laptop then has every library,
+asset, mapping and patched client jar on disk, so it can launch the instance
+offline.
 
 ---
 
@@ -97,22 +105,23 @@ client jar on disk, so it can launch the instance offline.
   Downloads) with the Android Storage Access Framework.
 - Run as an Android foreground service with progress and a final notification.
 - Cancel a build and remove the partial ZIP.
-- Serve the offline package from a Windows laptop with no internet.
-- Render an A8 install script on the fly with the laptop's LAN address and the
-  chosen receiver token.
+- Serve the offline package from the Windows 11 PC with no internet on that PC.
+- Render the Lubuntu laptop install script on the fly with the Windows 11 PC's
+  LAN address and the chosen receiver token.
 - Resume interrupted package downloads over HTTP Range.
-- Build the patched NeoForge client files on the A8 without internet by running
-  five NeoForge processors with the bundled Java 21.
-- Create a ready Prism instance named **LAN Render 1.21.1** with the mod and a
-  `lanrender.json` config already in place.
-- Build the full package on a laptop instead when the laptop has internet.
+- Build the patched NeoForge client files on the Lubuntu laptop without
+  internet by running five NeoForge processors with the bundled Java 21.
+- Create a ready Prism instance named **LAN Render 1.21.1** on the Lubuntu
+  laptop with the mod and a `lanrender.json` config already in place.
+- Build the full package on the Windows 11 PC instead when that PC has
+  internet.
 
 ### Reliability and safety features
 
 - HTTPS-only downloads in the Android app with up to 8 redirects.
 - Size and SHA-1 or SHA-256 verification of every downloaded file.
 - Up to four download attempts with backoff, and HTTP Range resume on the
-  phone, the laptop builder and the A8 install script.
+  phone, the Windows 11 package builder and the Lubuntu laptop install script.
 - Per-connection mesh cache with least-recently-used eviction and a size limit.
 - Frame size limit of 160 MiB and batch output limit of 128 MiB on the
   receiver.
@@ -128,30 +137,35 @@ client jar on disk, so it can launch the instance offline.
 
 | Part | Where it runs | Role |
 | --- | --- | --- |
-| `mod/` | A8 game PC, inside Minecraft 1.21.1 NeoForge | Hooks Minecraft render calls, sends draw requests, draws returned vertices, replays local draws on failure |
-| `receiver/` | Laptop (Windows 11) | Accepts TCP draw requests, caches meshes, computes clipped and lit vertices, returns output buffers |
-| `prism-offline/` | Laptop (Windows 11) | Builds a Prism package when internet exists; serves a package and install script over LAN with no internet |
-| `android-app/` | Phone (Android 8+) | Downloads all game files over the internet and writes the offline kit ZIP |
-| `prism-offline/install-a8.sh.tmpl` | A8 (Lubuntu) via download from laptop | Installs the package into Prism, installs Java 21, builds local NeoForge client files, creates the instance |
+| `mod/` | Lubuntu laptop (A8), inside Minecraft 1.21.1 NeoForge | Collects Minecraft draw calls, sends requests to the receiver, uploads and draws the returned chunk meshes, replays local draws on failure |
+| `receiver/` | Windows 11 PC (receiver PC) | Receives draw requests, caches meshes, does all render calculations, returns finished vertex buffers to the Lubuntu laptop |
+| `prism-offline/` | Windows 11 PC | Builds the offline Prism package when that PC has internet; serves the package and install script to the Lubuntu laptop over LAN with no internet |
+| `android-app/` | Phone (Android 8+) | Downloads all game files over the internet and writes the offline kit ZIP for the Windows 11 PC to serve |
+| `prism-offline/install-a8.sh.tmpl` | Lubuntu laptop (A8), downloaded from the Windows 11 PC | Installs the package into Prism on the Lubuntu laptop, installs Java 21, builds local NeoForge client files, creates the instance |
 
 ### Two loops
 
 **Gameplay loop (while playing):**
 
 ```
-A8: Minecraft + LanRender mod
+Lubuntu laptop (A8): Minecraft + LanRender mod
       |  collects chunk draws and large immediate draws
       |  DRAW_BATCH_REQUEST / DRAW_REQUEST  (TCP 25570)
       v
-Laptop: lanrender-receiver
-      |  mesh cache, matrix math, culling, clipping, lighting
-      |  DRAW_BATCH_RESPONSE / DRAW_RESPONSE
+Windows 11 PC: lanrender-receiver
+      |  does all calculations: mesh cache, matrix math, culling, clipping, lighting
+      |  builds the finished chunk mesh (vertices)
+      |  DRAW_BATCH_RESPONSE / DRAW_RESPONSE  (TCP 25570)
       v
-A8: Minecraft + LanRender mod
+Lubuntu laptop (A8): Minecraft + LanRender mod
+      |  receives the finished chunk mesh
       |  one GPU upload and one draw per layer, vanilla shaders
       v
 Screen
 ```
+
+The Windows 11 PC does the calculations. The Lubuntu laptop receives the
+finished chunk mesh from it and only draws it.
 
 **Offline delivery loop (one time):**
 
@@ -162,28 +176,31 @@ Phone (internet)
       |
       |  writes lanrender-offline-kit.zip
       v
-Laptop (no internet)
+Windows 11 PC (no internet)
   Unzipped kit: prism-pack.tar + prism-offline.exe + receiver + scripts
   prism-offline serve listens on TCP 25571
       |
       |  /install-a8.sh and /prism-pack.tar over HTTP on the LAN
       v
-A8 (no internet)
-  install-a8.sh copies libraries and assets into Prism
+Lubuntu laptop (A8, no internet)
+  install-a8.sh copies libraries and assets into Prism on this laptop
   installs bundled Java 21 into Prism
   runs 5 NeoForge processors locally to build patched client files
   creates Prism instance LanRender-1.21.1 with the mod and config
       |
       v
-A8 Prism launches the instance offline; the gameplay loop uses TCP 25570
+Prism on the Lubuntu laptop launches the instance offline; the gameplay loop uses TCP 25570
 ```
 
-Ports: **25571/tcp** for the package server, **25570/tcp** for the render
-receiver.
+Ports: **25571/tcp** for the package server on the Windows 11 PC, **25570/tcp**
+for the render receiver on the Windows 11 PC.
 
 ---
 
 ## 4. How the render offload works
+
+The mod runs on the Lubuntu laptop. The receiver runs on the Windows 11 PC and
+does all the calculations.
 
 ### Mod hooks
 
@@ -347,12 +364,13 @@ NeoForge's first launch normally tries to download the Mojang mappings file
 before it builds the patched client. The offline design avoids both problems:
 
 1. Every file Prism and NeoForge need is collected into one package tar.
-2. A small server on the laptop serves that tar and an install script over
-   HTTP on the LAN.
-3. The A8 install script copies the files directly into Prism's data folder
-   and creates a local-patch instance, so Prism needs no meta server.
-4. The remaining NeoForge client files are built on the A8 from local inputs
-   only, with the bundled Java 21.
+2. A small server on the Windows 11 PC serves that tar and an install script
+   over HTTP on the LAN.
+3. The install script on the Lubuntu laptop copies the files directly into
+   Prism's data folder and creates a local-patch instance, so Prism needs no
+   meta server.
+4. The remaining NeoForge client files are built on the Lubuntu laptop from
+   local inputs only, with the bundled Java 21.
 
 ### The Android app (LAN Render Kit)
 
@@ -418,23 +436,23 @@ lanrender-offline/
 - `jre/OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz`.
 - `data/client.lzma`, the NeoForge client binary patch.
 
-The kit does not include the patched NeoForge client outputs. The A8 installer
-builds them locally.
+The kit does not include the patched NeoForge client outputs. The installer on
+the Lubuntu laptop builds them locally.
 
-### Package building on a laptop with internet
+### Package building on the Windows 11 PC with internet
 
-`prism-offline build` does the same collection on a PC with internet, with
-these differences:
+`prism-offline build` does the same collection on the Windows 11 PC when it has
+internet, with these differences:
 
 - It runs the official NeoForge installer headless once, merges every produced
   library file (patched client jars, mappings, caches) into the package, and
   still extracts `data/client.lzma` into the package.
 - The resulting `prism-pack.tar` has about 4080 entries. Because the seven
-  patched outputs are already present, the A8 installer skips the local
-  processor step.
+  patched outputs are already present, the installer on the Lubuntu laptop
+  skips the local processor step.
 - It downloads a Windows Java runtime as well when the host is Windows, for
   the installer step only. The package always contains the Linux x64 Java 21
-  runtime for the A8.
+  runtime for the Lubuntu laptop.
 
 ### The package server
 
@@ -443,8 +461,8 @@ internet and serves:
 
 - `/` - plain text status page with package name and size, default receiver
   address and token, and the two A8 commands.
-- `/install-a8.sh` - the install template rendered with the server URL, laptop
-  host and token.
+- `/install-a8.sh` - the install template rendered with the server URL, Windows
+  11 PC host and token.
 - `/prism-pack.tar` - the package file through `http.ServeFile`, which
   supports HTTP Range for resumed downloads.
 
@@ -455,10 +473,11 @@ interface addresses are added as fallbacks. Private addresses are preferred.
 written into the install script and printed. The HTTP server itself has no
 password and no TLS.
 
-### The A8 install script
+### The Lubuntu laptop install script
 
-`install-a8.sh` is rendered from `prism-offline/install-a8.sh.tmpl`. Its
-defaults come from the server; options override them. Main behavior:
+`install-a8.sh` runs on the Lubuntu laptop (the A8). It is rendered from
+`prism-offline/install-a8.sh.tmpl`. Its defaults come from the Windows 11 PC
+server; options override them. Main behavior:
 
 1. Validate the token, receiver host and server URL. Require `tar` and `curl`
    or `wget`.
@@ -497,13 +516,13 @@ defaults come from the server; options override them. Main behavior:
 
 The NeoForge installer normally runs six steps while installing the client.
 Only one of them, `DOWNLOAD_MOJMAPS`, needs internet: it fetches the Mojang
-client mappings file. The phone kit and the laptop builder both ship that file
-at `libraries/net/minecraft/client/1.21.1-20240808.144430/client-1.21.1-20240808.144430-mappings.txt`.
+client mappings file. The phone kit and the Windows package builder both ship
+that file at `libraries/net/minecraft/client/1.21.1-20240808.144430/client-1.21.1-20240808.144430-mappings.txt`.
 The other five steps run from files that are already on disk after the package
-is copied into Prism. The A8 script reproduces their exact command lines with
-the bundled Java 21 and the libraries from the package. On the build VM, the
-five steps produced files byte-identical to the official installer, including
-the `.cache` files that ForgeWrapper checks.
+is copied into Prism. The install script on the Lubuntu laptop reproduces
+their exact command lines with the bundled Java 21 and the libraries from the
+package. On the build VM, the five steps produced files byte-identical to the
+official installer, including the `.cache` files that ForgeWrapper checks.
 
 ---
 
@@ -599,7 +618,7 @@ Checked in the build environment (Lubuntu VM, no display):
   path join, rendered install script checks (including the five offline
   processor steps and absence of `DOWNLOAD_MOJMAPS`), token/host validation,
   ZIP entry extraction and tar path traversal rejection.
-- A full laptop-side package build ran on the VM. All libraries and 3890 asset
+- A full package build ran on the VM. All libraries and 3890 asset
   objects were downloaded and checked, the official NeoForge installer ran
   headless, and `prism-pack.tar` was created (about 1040 MiB). The served
   `install-a8.sh` installed the package into a fake Prism data folder; 183
@@ -613,7 +632,7 @@ Checked in the build environment (Lubuntu VM, no display):
   files byte-identical to the official installer, including both `.cache`
   files. ForgeWrapper then gave six `Cache Hit!` lines and started ModLauncher
   with dead proxies.
-- `android-app/build-apk.sh` built `release/lanrender-kit.apk` (7.9 MB,
+- `android-app/build-apk.sh` built `release/lanrender-kit.apk` (4.7 MB,
   debug-signed, signature verified).
 - The APK installed and ran on an Android 14 (API 34) x86_64 emulator. The
   full flow worked: notification permission, system file picker saving
@@ -625,12 +644,12 @@ Checked in the build environment (Lubuntu VM, no display):
   3890 asset objects, 5 instance files, Java runtime, mappings and
   `data/client.lzma`).
 - After unzipping the desktop kit, the Linux build of `prism-offline serve`
-  served it. The A8 installer completed in 24 s on a fake Prism folder: 183
-  library files and 3891 asset files matched the reference build, and the
-  instance files and `lanrender.json` were complete. Launching ForgeWrapper
-  from that installed layout with the A8 Java 21 runtime and dead proxies gave
-  `Cache Hit!` six times and started ModLauncher; it stopped at `glfwInit failed`
-  because there is no display.
+  served it. The Lubuntu laptop installer completed in 24 s on a fake Prism
+  folder: 183 library files and 3891 asset files matched the reference build,
+  and the instance files and `lanrender.json` were complete. Launching
+  ForgeWrapper from that installed layout with the A8 Java 21 runtime and dead
+  proxies gave `Cache Hit!` six times and started ModLauncher; it stopped at
+  `glfwInit failed` because there is no display.
 
 Not checked:
 
@@ -638,9 +657,9 @@ Not checked:
   application, in-game rendering, fast-path GL calls, visuals and performance
   are unverified. Check `logs/latest.log` and the screen on the real client.
 - Prism Launcher was not installed or opened in this environment, and the
-  installer was not run on the real A8. The package server and install script
-  ran on the Linux VM. `prism-offline.exe` and the Windows kit files were
-  cross-compiled for Windows but were not run on Windows.
+  installer was not run on the real Lubuntu laptop. The package server and
+  install script ran on the Linux VM. `prism-offline.exe` and the Windows kit
+  files were cross-compiled for Windows but were not run on Windows.
 - The `.bat` files were not run on Windows; the package server was run as the
   Linux build of the same Go code.
 - The Android app was not run on a physical phone. The Cancel action and the

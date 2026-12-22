@@ -1,31 +1,32 @@
 LAN Render offline kit for Minecraft 1.21.1 + NeoForge 21.1.268 + LanRender 0.2.0
-Built by the LAN Render Kit Android app. The Windows laptop does not need internet.
+Built by the LAN Render Kit Android app. The Windows 11 PC does not need internet.
 
 WHAT IS IN THIS FOLDER
-  prism-pack.tar          Offline package for Prism Launcher (libraries, assets, Java 21, LanRender mod)
+  prism-pack.tar          Offline package for Prism Launcher on the Lubuntu laptop (libraries, assets, Java 21, LanRender mod)
   prism-offline.exe       Package server for Windows
   START-HERE.bat          Starts the package server
-  lanrender-receiver.exe  LAN Render render receiver for Windows
+  lanrender-receiver.exe  LAN Render render receiver for the Windows 11 PC
   run-receiver.bat        Starts the render receiver
 
-STEP 1 - LAPTOP (Windows 11, no internet needed)
-  Unzip this whole folder. Double-click START-HERE.bat.
+STEP 1 - WINDOWS 11 PC (no internet needed)
+  Copy the kit ZIP here and unzip it. Double-click START-HERE.bat.
   If Windows Firewall asks, allow access on private networks. Keep the window open.
   The window shows a LAN address (for example http://192.168.1.50:25571) and two commands.
 
-STEP 2 - A8 PC (Lubuntu, same LAN or Wi-Fi)
-  Close Prism Launcher. Open a terminal and run the two commands from the laptop window:
-    curl -fsSL http://LAPTOP-IP:25571/install-a8.sh -o install-a8.sh
+STEP 2 - LUBUNTU LAPTOP (A8-6410, same LAN or Wi-Fi)
+  This is the laptop that runs Prism and the LanRender mod. Close Prism Launcher.
+  Open a terminal on the Lubuntu laptop and run the two commands from the Windows 11 PC window:
+    curl -fsSL http://WINDOWS-PC-IP:25571/install-a8.sh -o install-a8.sh
     bash install-a8.sh
-  The script downloads about 1.1 GB from the laptop and sets up the instance.
-  It also builds the last NeoForge client files on the A8 with Java 21. No internet is needed.
+  The script downloads about 1.1 GB from the Windows 11 PC and sets up Prism on the Lubuntu laptop.
+  It also builds the last NeoForge client files on the Lubuntu laptop with Java 21. No internet is needed.
   If the instance already exists, add --replace-instance to reinstall it.
 
 STEP 3 - PLAY
-  On the laptop: double-click run-receiver.bat. Keep that window open too.
-  On the A8: start Prism Launcher, select "LAN Render 1.21.1", open Launch, click Launch Offline.
-  Open a single-player world.
+  On the Windows 11 PC: double-click run-receiver.bat. Keep that window open too.
+  On the Lubuntu laptop: start Prism Launcher, select "LAN Render 1.21.1", open Launch, click Launch Offline.
+  Open a single-player world. The Windows 11 PC does the render calculations and sends the finished chunk mesh to the Lubuntu laptop.
 
 TOKEN
   The default token is change-me. If you set LANRENDER_TOKEN for START-HERE.bat or pass
-  -token to prism-offline.exe, use the same token for run-receiver.bat and the A8 installer.
+  -token to prism-offline.exe, use the same token for run-receiver.bat and the Lubuntu laptop installer.
