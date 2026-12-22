@@ -35,6 +35,7 @@ mkdir -p "$BUILD/assets" "$BUILD/classes" "$BUILD/dex" "$BUILD/gen"
 
 # Files packed into the kit ZIP by the app.
 cp "$HERE/kit/START-HERE.bat" "$HERE/kit/README.txt" "$HERE/kit/run-receiver.bat" "$HERE/kit/mmc-pack.json" "$BUILD/assets/"
+cp "$HERE/../prism-offline/install-local.sh" "$BUILD/assets/install-local.sh"
 cp "$RELEASE/prism-offline.exe" "$RELEASE/lanrender-0.2.0.jar" "$RELEASE/lanrender-receiver.exe" "$BUILD/assets/"
 
 echo "Compiling resources..."
@@ -42,7 +43,7 @@ echo "Compiling resources..."
 "$BT/aapt2" link -o "$BUILD/unsigned.apk" -I "$PLATFORM" \
   --manifest "$HERE/AndroidManifest.xml" -A "$BUILD/assets" \
   --java "$BUILD/gen" --min-sdk-version 26 --target-sdk-version 34 \
-  --version-code 4 --version-name 1.3.0 "$BUILD/res.zip"
+  --version-code 5 --version-name 1.4.0 "$BUILD/res.zip"
 
 echo "Compiling Java..."
 find "$HERE/src" "$BUILD/gen" -name '*.java' > "$BUILD/sources.txt"
