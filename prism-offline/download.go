@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-const userAgent = "lanrender-prism-offline/1.2.0"
+const userAgent = "lanrender-prism-offline/1.3.0"
 
 var httpClient = &http.Client{
 	Transport: &http.Transport{
