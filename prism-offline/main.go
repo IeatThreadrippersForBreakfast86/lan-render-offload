@@ -14,21 +14,21 @@ import (
 	"syscall"
 )
 
-const toolVersion = "1.1.0"
+const toolVersion = "1.2.0"
 
 func usage() {
 	fmt.Print(`prism-offline - offline Prism package builder and LAN server for LAN Render Offload
 
 Builds a complete offline Prism instance for Minecraft 1.21.1, LWJGL 3.3.3,
-NeoForge 21.1.268, LanRender 0.2.0 and Java 21 (Linux x64), then serves it to
-the Lubuntu laptop (A8) over LAN. Prism then needs no internet or downloads on
-the Lubuntu laptop.
+NeoForge 21.1.268, LanRender 0.2.0, the local performance engine (Sodium and
+support mods) and Java 21 (Linux x64), then serves it to the Lubuntu laptop
+(A8) over LAN. Prism then needs no internet or downloads on the Lubuntu laptop.
 
 Usage:
   prism-offline run   [-mod lanrender-0.2.0.jar] [-out prism-pack] [-port 25571] [-token change-me] [-host IP]
       Build the package if prism-pack\prism-pack.tar does not exist, then serve it.
   prism-offline build [-mod lanrender-0.2.0.jar] [-out prism-pack] [-jobs 16] [-keep]
-      Build only. Needs internet on this PC (about 1.1 GB of downloads).
+      Build only. Needs internet on this PC (about 1.2 GB of downloads).
   prism-offline serve [-dir prism-pack] [-port 25571] [-token change-me] [-host IP]
       Serve an existing package. Needs no internet. Also serves the kit made by
       the LAN Render Kit Android app (tar next to prism-offline.exe).
