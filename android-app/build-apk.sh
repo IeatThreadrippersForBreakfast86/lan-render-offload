@@ -42,7 +42,7 @@ echo "Compiling resources..."
 "$BT/aapt2" link -o "$BUILD/unsigned.apk" -I "$PLATFORM" \
   --manifest "$HERE/AndroidManifest.xml" -A "$BUILD/assets" \
   --java "$BUILD/gen" --min-sdk-version 26 --target-sdk-version 34 \
-  --version-code 2 --version-name 1.1.0 "$BUILD/res.zip"
+  --version-code 3 --version-name 1.2.0 "$BUILD/res.zip"
 
 echo "Compiling Java..."
 find "$HERE/src" "$BUILD/gen" -name '*.java' > "$BUILD/sources.txt"
