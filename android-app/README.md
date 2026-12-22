@@ -17,6 +17,9 @@ laptop over LAN.
      client mappings file (175 files, about 127 MiB);
    - the asset index `17` and all 3890 asset objects (about 790 MiB);
    - the Eclipse Temurin Java 21 JRE for Linux x64 (about 52 MiB);
+   - 9 pinned local performance engine mods from Modrinth (Sodium, Lithium,
+     FerriteCore, ModernFix, ImmediatelyFast, EntityCulling, MoreCulling,
+     Cloth Config and Dynamic FPS; about 6.2 MiB);
    - the kit text files and Windows binaries, the mod jar and
      `data/client.lzma` from the NeoForge installer (in APK assets).
 3. The ZIP contains `lanrender-offline/prism-pack.tar` (stored without extra
@@ -56,7 +59,7 @@ must exist first. Then run:
 ANDROID_SDK_ROOT=/path/to/android-sdk android-app/build-apk.sh
 ```
 
-Output: `release/lanrender-kit.apk` (debug-signed with
+Output: `release/lanrender-kit.apk` 1.1.0 (debug-signed with
 `android-app/debug.keystore`, which is generated on first build and ignored by
 git).
 
@@ -94,17 +97,23 @@ progress to stdout.
 
 ## Tested
 
-- The APK installed and ran on an Android 14 (API 34) x86_64 emulator. The
+- The 1.0.0 APK installed and ran on an Android 14 (API 34) x86_64 emulator. The
   full flow worked: notification permission, the file picker saving
   `lanrender-offline-kit.zip` in Downloads, the foreground service downloading
-  4066 files and writing a 1,038,845,373-byte ZIP in about 45 s, and the UI and
-  notification showing that the ZIP was saved. The device-made
-  `prism-pack.tar` had the same SHA-256 as the desktop `KitBuilder` output.
-- The kit from the desktop run installed into a fake Prism folder and launched
-  offline with dead proxies (6 `Cache Hit!`, ModLauncher started, no display in
-  the VM so it stopped at `glfwInit failed`).
-- Not tested: a physical phone, the Cancel action, and the low-storage error
-  path.
+  the old 4066-file kit, and the UI and notification showing that the ZIP was
+  saved. The device-made `prism-pack.tar` had the same SHA-256 as the desktop
+  `KitBuilder` output.
+- The new 1.1.0 APK builds with the performance-mod downloader (v2/v3
+  signature verified), and the desktop `KitBuilderCli` completed a full run:
+  4075 files, 982 MiB, 1,042,127,388-byte ZIP, 4082 tar entries. The 9
+  performance mods matched their pinned SHA-1 hashes. It was not installed on an
+  emulator or phone.
+- The kit from the desktop run installed into a fake Prism folder and ran the
+  five NeoForge processors locally; local mode put the 10 jars in `mods/`.
+  ForgeWrapper launch with the old kit stopped at `glfwInit failed` in the VM
+  (no display).
+- Not tested: the new APK on an emulator or physical phone, the Cancel action,
+  and the low-storage error path.
 
 ## Limits
 

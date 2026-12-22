@@ -2,7 +2,7 @@ LAN Render offline kit for Minecraft 1.21.1 + NeoForge 21.1.268 + LanRender 0.2.
 Built by the LAN Render Kit Android app. The Windows 11 PC does not need internet.
 
 WHAT IS IN THIS FOLDER
-  prism-pack.tar          Offline package for Prism Launcher on the Lubuntu laptop (libraries, assets, Java 21, LanRender mod)
+  prism-pack.tar          Offline package for Prism Launcher on the Lubuntu laptop (libraries, assets, Java 21, LanRender mod, 9 local performance engine mods)
   prism-offline.exe       Package server for Windows
   START-HERE.bat          Starts the package server
   lanrender-receiver.exe  LAN Render render receiver for the Windows 11 PC
@@ -12,6 +12,7 @@ STEP 1 - WINDOWS 11 PC (no internet needed)
   Copy the kit ZIP here and unzip it. Double-click START-HERE.bat.
   If Windows Firewall asks, allow access on private networks. Keep the window open.
   The window shows a LAN address (for example http://192.168.1.50:25571) and two commands.
+  For local play with the performance engine (Sodium and support mods), add --local-engine to the bash command.
 
 STEP 2 - LUBUNTU LAPTOP (A8-6410, same LAN or Wi-Fi)
   This is the laptop that runs Prism and the LanRender mod. Close Prism Launcher.
@@ -23,9 +24,13 @@ STEP 2 - LUBUNTU LAPTOP (A8-6410, same LAN or Wi-Fi)
   If the instance already exists, add --replace-instance to reinstall it.
 
 STEP 3 - PLAY
-  On the Windows 11 PC: double-click run-receiver.bat. Keep that window open too.
+  LAN offload: on the Windows 11 PC, double-click run-receiver.bat. Keep that window open too.
   On the Lubuntu laptop: start Prism Launcher, select "LAN Render 1.21.1", open Launch, click Launch Offline.
   Open a single-player world. The Windows 11 PC does the render calculations and sends the finished chunk mesh to the Lubuntu laptop.
+  Local performance engine (no receiver): install on the Lubuntu laptop with --local-engine.
+  Start Prism Launcher, select "LAN Render 1.21.1", open Launch, click Launch Offline, and open a world.
+  Sodium draws the terrain without the Windows 11 PC. Video quality is not lowered.
+  No frame rate is guaranteed on the A8-6410.
 
 TOKEN
   The default token is change-me. If you set LANRENDER_TOKEN for START-HERE.bat or pass

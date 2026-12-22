@@ -5,6 +5,14 @@ to the mod for standalone play on the Lubuntu A8 laptop (`enabled=false`).
 Both connected web scraper integrations were used for the research: **Exa**
 (search, answer and page contents) and **Firecrawl** (search and page scrape).
 
+> **Sodium note:** The local performance engine in
+> [`docs/PERFORMANCE_ENGINE.md`](PERFORMANCE_ENGINE.md) now bundles Sodium
+> 0.8.15 and support mods for local play. Sodium normal renders terrain.
+> `RemoteEngine` detects Sodium or Embeddium and turns the compact terrain
+> path and LAN offload hooks off; `LevelRendererMixin` injectors use
+> `require = 0` because Sodium overwrites `renderSectionLayer`. The compact
+> terrain path below still runs when Sodium/Embeddium is not installed.
+
 ## 1. Research findings
 
 | Source | Finding | Effect on this design |
@@ -62,6 +70,9 @@ three alpha cutoffs: none for solid, `0.1` for cutout, `0.5` for cutout_mipped.
 
 ### Fallback and safety
 
+- If Sodium or Embeddium is installed, `RemoteEngine` disables this path and
+  the LAN offload hooks; the external renderer draws terrain. If neither mod
+  is present, this compact terrain path runs as designed.
 - Vanilla still receives the normal `VertexBuffer.upload`; the compact copy is
   additive. If a chunk is not a QUADS mesh without explicit indices, has an
   unexpected vertex layout, is too large, or page allocation fails, that chunk
