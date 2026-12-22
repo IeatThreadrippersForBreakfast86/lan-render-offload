@@ -7,19 +7,20 @@ offline package contains no extra performance jars.
 
 The design target is the AMD A8-6410: four weak Jaguar cores, a shared-memory
 Radeon R5 GPU and a small RAM budget. The engine moves work away from the CPU
-and GPU driver without lowering the video settings.
+and GPU driver without lowering the video settings. The current rewrite is
+described in [`RENDER_ENGINE_REWRITE.md`](RENDER_ENGINE_REWRITE.md).
 
 ## 1. What the custom engine changes
 
 | Part | What it does | Why it helps the A8 |
 | --- | --- | --- |
-| Compact terrain format | Packs vanilla 32-byte BLOCK vertices into 20-byte vertices at upload time (37.5% smaller). The temporary array is dropped after GPU upload. | Less CPU memory and less GPU bandwidth per chunk. No 32-byte CPU snapshot is kept in local mode. |
-| Region pages | Groups chunk sections into 8 x 4 x 8 section regions (128 x 64 x 128 blocks). Regions own shared GPU pages with 8,192-vertex normal pages and right-sized pages for large chunks. | Fewer VBO/VAO binds and less driver work. Sparse regions do not reserve large empty buffers. |
-| Multi-draw submission | Every page shares one quad index buffer and draws all visible chunks in that page with one `glMultiDrawElementsBaseVertex` call. | One draw call per page instead of one per chunk. |
-| Custom GLSL 150 shader | Decodes the compact vertex words and matches vanilla matrices, colour modulation, lightmap, fog and alpha cutoffs. | Keeps the vanilla look while using the smaller format. |
+| Arena engine (default) | Packs vanilla 32-byte BLOCK vertices into 16-byte vertices (50% smaller, four integer attributes). Groups sections into 8 x 4 x 8 regions (128 x 64 x 128 blocks). Each region and layer owns one growable VBO/VAO that starts at 256 KiB, doubles across a GPU copy when needed, and is capped at 16 MiB. | One draw call per visible region, less CPU memory, less GPU bandwidth and fewer driver binds. No 32-byte CPU snapshot is kept in local mode. |
+| Classic engine (fallback) | Set `"terrainEngine": "classic"` to use the simplified 20-byte page engine: 8,192-vertex pages (160 KiB), right-sized pages for large chunks, the same primitive allocator and the same array queue and linked lists. | Keeps a conservative fallback path if the arena shader or buffer growth misbehaves on a driver. |
+| Multi-draw submission | Every arena and every classic page shares one quad index buffer and draws all visible chunks in it with one `glMultiDrawElementsBaseVertex` call. | One draw call per region (arena) or per page (classic) instead of one per chunk. |
+| Custom GLSL 150 shaders | Decode the compact vertex words and match vanilla matrices, colour modulation, lightmap, fog and alpha cutoffs. The arena shader uses four attributes and 1/128 block position steps. | Keeps the vanilla look while using the smaller format and a simpler decode. |
 | Adaptive upload pacing | Tracks a moving average frame time. New compact chunk pages get a per-frame byte budget: 2 MiB when frames are fast, 1 MiB above 60 Hz frame time, 512 KiB above 22 ms and 128 KiB above 33 ms. A chunk that waits keeps its normal Minecraft VBO and draws with the stock path for that frame. | Avoids upload spikes when many chunks appear after a teleport or world load. The picture does not change. |
 | Background throttle | Pauses world drawing while the game window has no focus. Game logic still runs. | Stops an alt-tabbed game from burning CPU and shared GPU bandwidth. |
-| Hot-path cleanup | Volatile config copies on render-thread paths, cached region keys, one translucent-layer check per layer, no render-type stack work when offload is off. | Removes per-chunk and per-frame overhead. |
+| Hot-path cleanup | Volatile config copies on render-thread paths, cached region keys, one translucent-layer check per layer, no render-type stack work when offload is off. Both local engines group visible chunks with intrusive linked lists and reusable arrays instead of per-frame sets or entry lists. | Removes per-chunk and per-frame overhead and object work. |
 | G1GC launch flags | Tuned G1GC flags in `instance.cfg`, with no fixed `-Xms`/`-Xmx`. | Shorter pauses and fewer full collections on a 4-core laptop. |
 
 The local terrain path covers the vanilla layers `solid`, `cutout` and
@@ -48,7 +49,10 @@ The installer writes these config keys:
 ```
 
 - `localOptimizations` is the master switch for the local engine.
-- `localTerrainBatching` turns on the compact region renderer.
+- `localTerrainBatching` turns on the compact terrain renderer.
+- `terrainEngine` selects `"arena"` (default, 16-byte growable arenas) or
+  `"classic"` (simplified 20-byte pages). Other values use `"arena"`. The
+  installers do not write this key; a missing key uses `"arena"`.
 - `backgroundThrottle` pauses world drawing when the window loses focus.
 - `adaptiveUploadBudget` shrinks the upload budget when frames are slow.
 - `uploadBudgetKiB` is the fast-frame upload budget (64 to 65536 KiB).
@@ -75,10 +79,12 @@ A/B summary: custom 24.10 ms vs stock 31.25 ms; custom is 7.15 ms lower (22.88% 
 The measured value is the gap between the start of one `renderLevel` call and
 the next, so it is full frame time. Gaps of 1 second or more are ignored. The
 summary is cumulative for the current world. Let it run for several cycles in a
-normal scene; the first seconds after world load can be noisy. `abTiming` works
-only in local terrain mode (`enabled=false`, both local toggles true and no
-Sodium or Embeddium). Otherwise the mod logs a warning and keeps normal mode.
-Set `abTiming` back to `false` and restart to stop it.
+normal scene; the first seconds after world load can be noisy. The custom
+phase uses whichever local engine is selected (`arena` by default or
+`classic`). `abTiming` works only in local terrain mode (`enabled=false`, both
+local toggles true and no Sodium or Embeddium). Otherwise the mod logs a
+warning and keeps normal mode. Set `abTiming` back to `false` and restart to
+stop it.
 
 ## 3. Compatibility with LAN offload
 
@@ -102,8 +108,10 @@ The offline package does not install Sodium, Embeddium or support mods.
 
 The custom engine keeps vanilla geometry, textures, lightmap, fog, cutout
 rules and video settings. It does not lower render distance, resolution,
-mipmaps, clouds or particles. The upload budget only changes which frame a
-chunk moves to a region page; until then that chunk draws with the stock VBO.
+mipmaps, clouds or particles. The arena vertex rounds positions to 1/128
+block (finer than the 1/16 block model grid); the classic path keeps 20 bits
+per axis. The upload budget only changes which frame a chunk moves to a region
+arena or page; until then that chunk draws with the stock VBO.
 
 ## 5. JVM flags
 
@@ -132,8 +140,10 @@ Why these flags:
 
 Checked in the build environment:
 
-- The mod builds with Gradle 9.2.1 and Java 21. Its 14 JUnit tests pass. The
-  A/B timing code compiles.
+- The mod builds with Gradle 9.2.1 and Java 21. Its 27 JUnit tests pass:
+  6 classic codec tests, 5 allocator tests, 8 new arena codec and region
+  tests, 5 protocol tests and 3 receiver socket tests. The arena engine,
+  classic engine, dispatcher and A/B timing code compile.
 - `prism-offline` 1.3.0 builds and its Go tests pass.
 - The package builder creates the tar without any
   `instance/minecraft/performance-mods/` folder.
@@ -146,9 +156,11 @@ Not checked:
 
 - The mod was not launched inside Minecraft in this environment. Mixin
   application, the `renderLevel` frame hooks, A/B timing alternation and log
-  summaries, GLSL compilation on the A8 driver, correct rendering, and real
-  frame times remain unverified on hardware. Check `logs/latest.log` on the real client for
-  `LanRender custom engine ready` and `Local terrain renderer active`.
+  summaries, GLSL compilation on the A8 driver, `glCopyBufferSubData` arena
+  growth, correct rendering, and real frame times remain unverified on
+  hardware. Check `logs/latest.log` on the real client for
+  `LanRender custom engine ready`; then look for `Arena terrain engine active`
+  for the default engine or `Local terrain renderer active` for `classic`.
 - Prism Launcher was not installed or opened in this environment.
 - **No frame-drop or frame-rate guarantee.** "Without frame drops" depends on
   the world, render distance, entities, temperature and the Mesa driver. The
@@ -159,5 +171,7 @@ Not checked:
   the AMD Radeon driver, not `llvmpipe` software rendering. Software GL will
   be slow with any engine.
 - **Memory.** With `enabled=false`, local terrain mode keeps only a temporary
-  20-byte compact copy until it is uploaded to a GPU page. Lower render
-  distance still reduces memory use on an 8 GB laptop.
+  compact copy until it is uploaded to GPU memory. The arena engine holds
+  16-byte vertices in growable region arenas (up to 16 MiB per region); the
+  classic engine holds 20-byte vertices in pages. Lower render distance still
+  reduces memory use on an 8 GB laptop.

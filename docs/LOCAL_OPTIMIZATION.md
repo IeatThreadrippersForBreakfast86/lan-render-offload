@@ -2,17 +2,24 @@
 
 This document records the research and design behind the local fast path added
 to the mod for standalone play on the Lubuntu A8 laptop (`enabled=false`).
-Both connected web scraper integrations were used for the research: **Exa**
-(search, answer and page contents) and **Firecrawl** (search and page scrape).
+Research paths used: **Exa** (search, page contents and highlights),
+**Firecrawl** (search and page scrape), GitHub repository search, and web
+search of Khronos / Mesa documentation and Minecraft 1.21.1 API references.
 
 > **Custom engine note:** The LanRender mod now contains its own custom local
-> engine. The offline package does not install Sodium or support mods. The
-> compact terrain path below, plus adaptive upload pacing and background
-> throttle from [`docs/PERFORMANCE_ENGINE.md`](PERFORMANCE_ENGINE.md), are the
-> local engine. `RemoteEngine` still detects Sodium or Embeddium if another
-> install adds it, and turns the compact terrain path and LAN offload hooks
-> off; `LevelRendererMixin` injectors use `require = 0` because Sodium
-> overwrites `renderSectionLayer`.
+> engine. The offline package does not install Sodium or support mods. A later
+> rewrite added the original **arena engine** as the default: 16-byte vertices,
+> one growable GPU arena per region and layer, and one multi-draw call per
+> visible region. The 20-byte page design below is now the `classic` fallback
+> (`"terrainEngine": "classic"`), simplified with the same primitive allocator
+> and array-based frame queue. See
+> [`RENDER_ENGINE_REWRITE.md`](RENDER_ENGINE_REWRITE.md) for the new design and
+> research notes. Adaptive upload pacing and background throttle from
+> [`PERFORMANCE_ENGINE.md`](PERFORMANCE_ENGINE.md) apply to both local engines.
+> `RemoteEngine` still detects Sodium or Embeddium if another install adds it,
+> and turns the local terrain path and LAN offload hooks off;
+> `LevelRendererMixin` injectors use `require = 0` because Sodium overwrites
+> `renderSectionLayer`.
 
 ## 1. Research findings
 
@@ -25,6 +32,8 @@ Both connected web scraper integrations were used for the research: **Exa**
 | [ImmediatelyFast](https://github.com/raphimc/immediatelyfast) | Batching immediate-mode draws and efficient buffer uploads reduce overhead; `glBufferSubData` versus `glBufferData` is driver-dependent. | Immediate draws stay vanilla in local mode. Compact chunk pages upload once per new/changed mesh with `glBufferSubData`; the stock upload path is unchanged so no blind buffer-usage switch is made. |
 | [Mojira MC-295893](https://mojira.dev/MC-295893) | `glBufferSubData` can flush the pipeline on some drivers. | Uploads happen only when a chunk mesh is built or rebuilt, never per frame, and the stock path remains available if a driver misbehaves. |
 | [Mecurizer](https://github.com/ModderZellior/Mecurizer) | Low-end tuning (chunk builder/upload settings and merging identical faces) cut triangles by 23-31% and gave about +18% FPS on Intel UHD 630; it helps weak GPUs most. | Supports targeting the low-end laptop and confirms geometry reduction matters there. Triangle merging was not adopted because it changes the vanilla vertex/UV layout (see Sodium #3149). |
+| [Mesa buffer mapping notes](https://docs.mesa3d.org/gallium/buffermapping.html) | Interleaved `glBufferSubData` can stall a non-blitting driver unless storage is reallocated or valid ranges are tracked. | The arena engine uploads into free ranges of a pre-sized buffer and grows by copying on the GPU; classic pages use `glBufferSubData` per changed chunk only. |
+| [OpenGL Wiki: Vertex Rendering](https://wikis.khronos.org/opengl/Vertex_Rendering), [Sodium PR #2421](https://github.com/CaffeineMC/sodium-fabric/pull/2421) | Multi-draw cuts CPU and driver overhead; gains depend on scene, GPU and driver. | One shared index buffer and one multi-draw call per region (arena) or page (classic). No FPS figure is claimed. |
 
 ## 2. Local fast path
 
@@ -34,7 +43,30 @@ per-section `VertexBuffer.bind()` + shader uniform update + draw only for the
 vanilla terrain layers `solid`, `cutout` and `cutout_mipped`. Translucent and
 all other layers stay on the stock path.
 
-### Compact vertices (20 bytes)
+### Arena engine (default)
+
+The default `"terrainEngine": "arena"` path lives in
+`dev.lanrender.client.arena`:
+
+- Vertices are packed into four 32-bit words (16 bytes): 12 bits per position
+  axis at 1/128 block steps over [-8, 24], RGBA8 colour, 16-bit UVs, 8-bit
+  block and sky light, and an 8-bit section index in byte 7. The vertex has
+  four attributes instead of five.
+- Each 8 x 4 x 8 region and layer owns one VBO and one VAO. A new arena starts
+  at 16,384 vertices (256 KiB) and doubles by a GPU copy when a chunk does not
+  fit, up to 1,048,576 vertices (16 MiB per region). One shared quad index
+  buffer serves every region.
+- All visible chunks in a region draw with one `glMultiDrawElementsBaseVertex`
+  call. A primitive first-fit allocator keeps sorted free ranges and merges
+  neighbours on release and growth.
+- Visible chunks are grouped per region with an intrusive linked list and a
+  reusable array queue. No per-frame set or per-page list is created.
+
+The rest of this section describes the classic 20-byte page engine, which is
+still available with `"terrainEngine": "classic"`. It uses the same allocator,
+array queue and linked-list frame path.
+
+### Classic engine compact vertices (20 bytes)
 
 Five little-endian 32-bit words per vertex:
 
@@ -54,7 +86,7 @@ uniform, then reproduces the vanilla terrain vertex shader: `ModelViewMat`,
 modulation and UV0. The fragment shader matches vanilla `linear_fog` and the
 three alpha cutoffs: none for solid, `0.1` for cutout, `0.5` for cutout_mipped.
 
-### Regions, arenas and multi-draw
+### Classic pages and multi-draw
 
 - Sections are grouped into 8 x 4 x 8 section regions (128 x 64 x 128 blocks).
   One region origin uniform replaces the per-chunk `ChunkOffset` update.
@@ -117,6 +149,7 @@ three alpha cutoffs: none for solid, `0.1` for cutout, `0.5` for cutout_mipped.
   "enabled": false,
   "localOptimizations": true,
   "localTerrainBatching": true,
+  "terrainEngine": "arena",
   "backgroundThrottle": true,
   "adaptiveUploadBudget": true,
   "uploadBudgetKiB": 2048
@@ -125,6 +158,9 @@ three alpha cutoffs: none for solid, `0.1` for cutout, `0.5` for cutout_mipped.
 
 - `localOptimizations`: master switch for the local fast path.
 - `localTerrainBatching`: enables the compact region/multi-draw terrain path.
+- `terrainEngine`: `"arena"` (default, 16-byte growable arenas) or
+  `"classic"` (simplified 20-byte pages). The installers do not write this
+  key; a missing key uses `"arena"`.
 - `backgroundThrottle`: pauses world drawing while the window has no focus.
 - `adaptiveUploadBudget`: shrinks the upload budget when frames get slow.
 - `uploadBudgetKiB`: fast-frame upload budget for compact terrain pages.
@@ -141,12 +177,12 @@ three alpha cutoffs: none for solid, `0.1` for cutout, `0.5` for cutout_mipped.
 
 Checked in the build environment:
 
-- `gradle test build` succeeds with Java 21 and all 14 JUnit tests pass. The
-  6 `TerrainVertexCodecTest` tests cover 32-to-20-byte packing, direct BLOCK
-  buffer packing, position/UV/light round-trip and clamping, out-of-range
-  geometry rejection, unsupported mesh rejection, negative section region
-  wrapping and section-index bit layout. Existing protocol and receiver tests
-  also pass.
+- `gradle cleanTest test build` succeeds with Java 21 and all 27 JUnit tests
+  pass: 6 classic `TerrainVertexCodecTest` tests, 5 `ArenaAllocatorTest` tests
+  (first fit, coalescing, growth, invalid release), 8 new
+  `ArenaVertexCodecTest` tests (16-byte word layout, position precision, UV and
+  light clamping, rejection rules, region wrapping), 5 protocol tests and 3
+  receiver socket tests. Existing protocol and receiver tests also pass.
 - The shader logic was checked against the vanilla 1.21.1 shader sources
   (`rendertype_solid.vsh`, `rendertype_solid.fsh`, `rendertype_cutout.fsh`,
   `rendertype_cutout_mipped.fsh`, `fog.glsl`, `light.glsl`) and the shared quad
@@ -155,5 +191,5 @@ Checked in the build environment:
 Not checked:
 
 - The mod was not run inside a Minecraft client here. GLSL compilation on the
-  A8 driver, mixin application, rendered visuals, alpha cutout, fog and real
-  frame rate remain unverified on hardware.
+  A8 driver, `glCopyBufferSubData` arena growth, mixin application, rendered
+  visuals, alpha cutout, fog and real frame rate remain unverified on hardware.
