@@ -18,10 +18,12 @@ PC serves that ZIP to the Lubuntu laptop over the LAN. After that, the Lubuntu
 laptop needs no internet to install Prism or play.
 
 For local play without a receiver, the LanRender mod contains its own custom
-engine: a compact 20-byte terrain renderer, region multi-draw submission,
+engine: a new 16-byte arena terrain renderer with one growable arena per
+region, a simplified 20-byte classic fallback, region multi-draw submission,
 adaptive chunk upload pacing, a background throttle and tuned G1GC flags. No
 third-party performance mods are installed. It keeps vanilla video quality.
-See [`docs/PERFORMANCE_ENGINE.md`](docs/PERFORMANCE_ENGINE.md).
+See [`docs/PERFORMANCE_ENGINE.md`](docs/PERFORMANCE_ENGINE.md) and
+[`docs/RENDER_ENGINE_REWRITE.md`](docs/RENDER_ENGINE_REWRITE.md).
 
 Current versions and targets:
 
@@ -103,16 +105,19 @@ offline.
 - Keep playing with normal local Minecraft rendering when the receiver is
   missing or a draw fails (`failOpen`).
 - Act as a fully local mod with no connection attempts when `enabled` is false.
-- In local mode, draw `solid`, `cutout` and `cutout_mipped` terrain with
-  20-byte compact vertices, 8 x 4 x 8 section region pages, one shared quad
-  index buffer and one multi-draw call per region page.
-- Pack new chunk meshes directly into the compact 20-byte form at upload time in
-  local mode. The temporary copy is dropped after GPU upload; no 32-byte CPU
-  snapshot is kept, and cached chunk draws do not allocate a region key.
-- Ship a custom local engine in the mod for the A8: compact 20-byte terrain,
-  region pages, multi-draw, adaptive upload pacing, background throttle and
-  hot-path cleanup. No third-party performance mods are installed and no
-  video setting is lowered.
+- In local mode, draw `solid`, `cutout` and `cutout_mipped` terrain with the
+  new 16-byte arena engine: 8 x 4 x 8 section regions, one growable GPU arena
+  per region and layer, one shared quad index buffer and one multi-draw call
+  per visible region. Set `"terrainEngine": "classic"` to use the simplified
+  20-byte page engine instead.
+- Pack new chunk meshes directly into the compact 16-byte form at upload time in
+  local mode (20 bytes with the classic fallback). The temporary copy is
+  dropped after GPU upload; no 32-byte CPU snapshot is kept, and cached chunk
+  draws do not allocate a region key.
+- Ship a custom local engine in the mod for the A8: 16-byte arena engine,
+  growable region arenas, multi-draw, simplified classic fallback, adaptive
+  upload pacing, background throttle and hot-path cleanup. No third-party
+  performance mods are installed and no video setting is lowered.
 - Limit compact terrain uploads per frame based on a moving average frame time.
   A chunk that waits draws with its stock VBO until the next frame has room.
 - Pause world drawing while the window has no focus. Game logic still ticks.
@@ -235,7 +240,7 @@ submission path used by most Minecraft rendering:
 - `LevelRenderer.renderSectionLayer`
   - At the start of a terrain layer, the mod pushes the render type and starts
     a chunk batch. It also starts the local compact terrain layer, which
-    flushes supported layers through region pages when offload is off.
+    flushes supported layers through region arenas when offload is off.
   - A redirect on each chunk `VertexBuffer.bind()` call gives the mod a chance
     to queue the chunk and skip the stock VAO bind.
   - Before `ShaderInstance.clear()`, the mod sends the collected batch and
@@ -251,10 +256,11 @@ submission path used by most Minecraft rendering:
 - `VertexBuffer.upload`: when offload is on, keeps a CPU snapshot of each
   static mesh (position, color, UV0, lightmap UV2 and index data), assigns a
   stable mesh id and increments the mesh revision. When offload is off and
-  local terrain is on, it packs the BLOCK mesh directly into a 20-byte compact
-  array and drops that array after the chunk is uploaded to a GPU page; no full
-  snapshot is kept. Snapshot work is skipped while a `RenderType` is active
-  because those uploads belong to immediate draws.
+  local terrain is on, it packs the BLOCK mesh directly into a compact array
+  (16 bytes for the arena engine, 20 bytes for the classic engine) and drops
+  that array after the chunk is uploaded to GPU memory; no full snapshot is
+  kept. Snapshot work is skipped while a `RenderType` is active because those
+  uploads belong to immediate draws.
 - `BufferUploader.draw` and `BufferUploader.drawWithShader`: large immediate
   draws go to the receiver; small draws stay local.
 - `RenderType`, `CompositeState`, `TextureStateShard`: duck-interface mixins
@@ -357,32 +363,41 @@ can be offloaded.
 
 When `enabled` is false and `localOptimizations` and `localTerrainBatching` are
 true (the defaults), the mod does not contact the receiver. `solid`, `cutout`
-and `cutout_mipped` chunk terrain goes through `LocalTerrainRenderer`:
+and `cutout_mipped` chunk terrain goes through `TerrainEngine`. The default
+`"terrainEngine": "arena"` uses the new arena engine:
 
-- Chunk meshes are packed from vanilla 32-byte BLOCK vertices into 20-byte
-  vertices (37.5% smaller) in one pass at upload time. The packed array is
-  released after it is copied to a GPU page.
+- Chunk meshes are packed from vanilla 32-byte BLOCK vertices into 16-byte
+  vertices (50% smaller) in one pass at upload time. The packed array is
+  released after it is copied to a GPU arena. The vertex has four integer
+  attributes instead of five.
 - Sections are grouped into 8 x 4 x 8 section regions (128 x 64 x 128 blocks).
-  Regions use shared GPU pages (8192 vertices = 160 KiB normal pages, and
-  right-sized pages for larger chunks) with a free-range allocator.
-- Every page uses one shared quad index buffer and draws all its visible chunks
-  with one `glMultiDrawElementsBaseVertex` call and a local GLSL 150 shader
-  that matches vanilla matrices, lightmap, fog, colour modulation and alpha
-  cutoffs.
-- Cached chunk draws do not allocate a `RegionKey`. The per-layer translucent
-  string check is cached, and the render-type stack no longer allocates an
-  `Optional` per layer.
+  Each region and layer owns one growable VBO and VAO. A new arena starts at
+  256 KiB, grows by doubling when a chunk does not fit, and is capped at
+  16 MiB per region. Growth copies the old contents on the GPU; no full CPU
+  copy of the arena is kept.
+- One shared quad index buffer serves every region. Each visible region draws
+  all of its chunks with one `glMultiDrawElementsBaseVertex` call and a local
+  GLSL 150 shader that matches vanilla matrices, lightmap, fog, colour
+  modulation and alpha cutoffs.
+- Visible chunks are grouped per region with intrusive linked lists and a
+  reusable array queue. Cached chunk draws create no `RegionKey`, no page set
+  and no per-page list.
+- The `classic` fallback (`"terrainEngine": "classic"`) uses the simplified
+  20-byte page engine: 8192-vertex pages (160 KiB), the same primitive
+  allocator and one multi-draw call per page. It uses the same array queue and
+  linked lists as the arena engine.
 - Translucent and other unsupported layers keep the stock Minecraft draw. If a
-  mesh is not a supported QUADS layout, has out-of-range geometry, page
-  allocation fails, or the shader/draw fails, those chunks replay the stock
-  `VertexBuffer` draw.
+  mesh is not a supported QUADS layout, has out-of-range geometry, allocation
+  fails, or the shader/draw fails, those chunks replay the stock
+  `VertexBuffer` draw. A shader failure turns the arena engine off for the
+  session and logs a warning.
 - Vanilla chunk generation and meshing are unchanged. The mod only packs the
   finished mesh once on the render thread instead of copying a full snapshot.
 - When Sodium or Embeddium is installed, `RemoteEngine` disables this path and
   the offload hooks. The hooks return early and do no per-frame work.
-- Adaptive upload pacing limits new compact terrain page bytes per frame. A
-  chunk that is over budget keeps its normal Minecraft VBO and draws with the
-  stock path for that frame; its compact mesh stays queued for the next frame.
+- Adaptive upload pacing limits new compact terrain bytes per frame. A chunk
+  that is over budget keeps its normal Minecraft VBO and draws with the stock
+  path for that frame; its compact mesh stays queued for the next frame.
 - Background throttle skips `renderLevel` while the game window has no focus,
   so an idle alt-tabbed game does not use CPU or shared GPU bandwidth.
 
@@ -391,7 +406,8 @@ Config keys in `config/lanrender.json`:
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `localOptimizations` | `true` | Master switch for the custom local engine when `enabled` is false. |
-| `localTerrainBatching` | `true` | Compact 20-byte region-batched terrain renderer for `solid`, `cutout` and `cutout_mipped` layers. Needs `localOptimizations=true`. |
+| `localTerrainBatching` | `true` | Compact region-batched terrain renderer for `solid`, `cutout` and `cutout_mipped` layers. Needs `localOptimizations=true`. |
+| `terrainEngine` | `"arena"` | Local terrain engine: `"arena"` for the 16-byte growable arena engine, or `"classic"` for the 20-byte page engine. Other values use `"arena"`. |
 | `backgroundThrottle` | `true` | Pause world drawing while the game window has no focus. |
 | `adaptiveUploadBudget` | `true` | Shrink the compact terrain upload budget when frame time rises. |
 | `uploadBudgetKiB` | `2048` | Fast-frame compact terrain upload budget per frame (64 to 65536 KiB). |
@@ -403,12 +419,15 @@ stock local rendering. Restart the game after a change. A new version of
 `minecraft/mods` folder (Flatpak:
 `~/.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher/instances/LanRender-1.21.1/minecraft/mods/`).
 The file name is unchanged; delete or overwrite the old jar and restart Prism.
-On first use the log shows
-`Local terrain renderer active: 20-byte vertices, region multi-draw` and
-`LanRender custom engine ready`.
-See [`docs/LOCAL_OPTIMIZATION.md`](docs/LOCAL_OPTIMIZATION.md) and
-[`docs/PERFORMANCE_ENGINE.md`](docs/PERFORMANCE_ENGINE.md) for the research
-notes and full design.
+On first use the log shows `LanRender custom engine ready` and then
+`Arena terrain engine active: 16-byte vertices, growable region arenas, one multi-draw per region`
+for the default engine, or
+`Local terrain renderer active: 20-byte vertices, region multi-draw` for
+`"terrainEngine": "classic"`.
+See [`docs/LOCAL_OPTIMIZATION.md`](docs/LOCAL_OPTIMIZATION.md),
+[`docs/PERFORMANCE_ENGINE.md`](docs/PERFORMANCE_ENGINE.md) and
+[`docs/RENDER_ENGINE_REWRITE.md`](docs/RENDER_ENGINE_REWRITE.md) for the
+research notes and full design.
 
 ### Custom local engine (offload off)
 
@@ -420,8 +439,10 @@ contain Sodium or support mods. The installer selects local mode in two ways:
 
 In local mode the mod does not contact the receiver. The engine combines:
 
-- The compact terrain renderer: 20-byte vertices, 8 x 4 x 8 region pages, one
-  shared quad index buffer and one multi-draw call per page.
+- The terrain renderer: the default arena engine uses 16-byte vertices, 8 x 4
+  x 8 regions with one growable arena per region and layer, one shared quad
+  index buffer and one multi-draw call per visible region. The `classic`
+  fallback uses the simplified 20-byte page engine.
 - Adaptive upload pacing from `PerformanceEngine`: 2 MiB per frame on fast
   frames, 1 MiB above 60 Hz frame time, 512 KiB above 22 ms and 128 KiB above
   33 ms. One chunk is always allowed to make progress. Delayed chunks draw
@@ -443,6 +464,8 @@ mode.
 Both installers write `"enabled": false`, `"localOptimizations": true`,
 `"localTerrainBatching": true`, `"backgroundThrottle": true`,
 `"adaptiveUploadBudget": true` and `"uploadBudgetKiB": 2048` in local mode.
+They do not write `terrainEngine`; when the key is missing, the mod uses
+`"arena"` and writes it on the next config save.
 LAN offload mode (`install-a8.sh` without `--local-engine`, or
 `install-local.sh --host <ip>`) writes `"enabled": true`; the custom terrain
 renderer turns off for offload because both use the same terrain draw path,
@@ -725,10 +748,11 @@ Not reproduced remotely:
   and the Mesa driver still set the result. No FPS was measured on an A8.
 - **CPU meshes in RAM.** With `enabled=true`, every static `VertexBuffer`
   keeps a 32-byte CPU snapshot for offloading and reconnects. With
-  `enabled=false`, local terrain mode keeps only a temporary 20-byte compact
-  copy until it is uploaded to a GPU page, and GPU pages hold 20-byte vertices;
-  unsupported chunks keep no copy. Lower render distance still reduces memory
-  use.
+  `enabled=false`, local terrain mode keeps only a temporary compact copy
+  until it is uploaded to GPU memory. The arena engine holds 16-byte vertices
+  in growable region arenas (up to 16 MiB per region); the classic fallback
+  holds 20-byte vertices in pages. Unsupported chunks keep no copy. Lower
+  render distance still reduces memory use.
 - **Synchronous LAN traffic.** Each chunk layer batch waits for one TCP round
   trip per frame. On a slow or busy link this can be slower than local drawing.
   A moving camera needs new clipped vertices every frame; link bandwidth and
@@ -769,11 +793,15 @@ Not reproduced remotely:
 
 Checked in the build environment (Lubuntu VM, no display):
 
-- The mod builds with Gradle 9.2.1 and Java 21. Its 14 JUnit tests pass: 6
-  `TerrainVertexCodecTest` tests (32-to-20-byte packing, clamping, rejection,
-  region wrapping and section-index layout), 5 protocol unit tests and 3 live
-  socket tests against the compiled Linux receiver. The custom engine code
-  (`PerformanceEngine`, `LocalTerrainRenderer`) and the `LevelRendererMixin`
+- The mod builds with Gradle 9.2.1 and Java 21. Its 27 JUnit tests pass: 6
+  classic `TerrainVertexCodecTest` tests (32-to-20-byte packing, clamping,
+  rejection, region wrapping and section-index layout), 5 `ArenaAllocatorTest`
+  tests (first fit, coalescing, growth and invalid release), 8 new arena codec
+  and region tests (16-byte packing, 1/128 block position precision, UV/light
+  clamping, rejection rules and negative section wrapping), 5 protocol unit
+  tests and 3 live socket tests against the compiled Linux receiver. The
+  custom engine code (`PerformanceEngine`, `LocalTerrainRenderer`,
+  `NextTerrainRenderer`, `TerrainEngine`) and the `LevelRendererMixin`
   `renderLevel` frame hooks and the A/B timing mode compile; they were not run
   in Minecraft.
 - The receiver's 12 Go tests pass: projection, clipping, lighting, quad
@@ -798,7 +826,7 @@ Checked in the build environment (Lubuntu VM, no display):
   receiver host and token. The rendered `install-a8.sh --local-engine` did the
   same local install from the served package.
 - The new `android-app/build-apk.sh` built `release/lanrender-kit.apk` 1.2.0
-  (7,967,703 bytes, debug-signed, v2/v3 signature verified). It embeds the
+  (7,992,279 bytes, debug-signed, v2/v3 signature verified). It embeds the
   updated kit README and does not download third-party performance mods. It
   was not installed on an emulator or a phone.
 - The desktop `KitBuilderCli` completed a full kit run: it downloaded 4066
@@ -855,6 +883,7 @@ Not checked:
 ├── docs/PROTOCOL.md           # TCP wire protocol version 2
 ├── docs/LOCAL_OPTIMIZATION.md # local terrain fast path research and design
 ├── docs/PERFORMANCE_ENGINE.md # custom local engine design, config and limits
+├── docs/RENDER_ENGINE_REWRITE.md # arena engine research, design and limits
 ├── mod/
 │   ├── build.gradle
 │   ├── settings.gradle
@@ -862,7 +891,9 @@ Not checked:
 │       ├── main/java/dev/lanrender/
 │       │   ├── LanRenderConfig.java, LanRenderMod.java
 │       │   ├── client/        # RemoteRenderer, FastVertexRenderer, PerformanceEngine,
-│       │   │                  # LocalTerrainRenderer, LocalTerrainMesh, codecs, ...
+│       │   │                  # LocalTerrainRenderer, TerrainEngine, codecs, ...
+│       │   ├── client/arena/  # NextTerrainRenderer, NextTerrainMesh, ArenaVertexCodec,
+│       │   │                  # ArenaRegionMath, ArenaAllocator
 │       │   ├── mixin/         # LevelRenderer, VertexBuffer, BufferUploader, ...
 │       │   ├── net/           # RemoteEngine, ReceiverClient
 │       │   └── protocol/      # Protocol, Frames
@@ -870,6 +901,7 @@ Not checked:
 │       ├── main/templates/META-INF/neoforge.mods.toml
 │       └── test/java/dev/lanrender/
 │           ├── client/TerrainVertexCodecTest.java
+│           ├── client/arena/ArenaAllocatorTest.java, ArenaVertexCodecTest.java
 │           └── protocol/
 │               ├── ProtocolTest.java
 │               └── ReceiverIntegrationTest.java
@@ -908,6 +940,8 @@ docs.
   local terrain fast path design, config keys and verification limits.
 - [`docs/PERFORMANCE_ENGINE.md`](docs/PERFORMANCE_ENGINE.md) - custom local
   engine design, config keys, JVM flags, quality notes and limits.
+- [`docs/RENDER_ENGINE_REWRITE.md`](docs/RENDER_ENGINE_REWRITE.md) - arena
+  engine research, 16-byte vertex design, growth, fallback and limits.
 - [`android-app/README.md`](android-app/README.md) - Android app source layout,
   build and limits.
 - `android-app/kit/README.txt` - short steps placed inside the kit ZIP.
