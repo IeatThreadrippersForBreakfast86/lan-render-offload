@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bufio"
 	"bytes"
 	"context"
@@ -445,6 +446,11 @@ func buildPackage(ctx context.Context, opts buildOptions) (string, error) {
 		return "", fmt.Errorf("merge NeoForge installer files: %w", err)
 	}
 	logStep("Merged %d files from the NeoForge installer (patched client jars, mappings and caches).", copied)
+	// Keep the client binary patch so the phone kit can also build the patched
+	// client files on the A8 without internet access.
+	if err := extractZipEntry(installerJar, "data/client.lzma", filepath.Join(stageDir, "data", "client.lzma")); err != nil {
+		return "", fmt.Errorf("extract client patch data: %w", err)
+	}
 
 	// Instance files. Local patches in patches/<uid>.json let Prism load the
 	// three components without the meta server.
@@ -588,6 +594,44 @@ func tailText(s string, max int) string {
 		return s
 	}
 	return "..." + s[len(s)-max:]
+}
+
+func extractZipEntry(zipPath, entryName, dst string) error {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return err
+	}
+	defer zr.Close()
+	for _, f := range zr.File {
+		if f.Name != entryName {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return err
+		}
+		defer rc.Close()
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+		if err != nil {
+			return err
+		}
+		n, copyErr := io.Copy(out, rc)
+		closeErr := out.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if n == 0 {
+			return fmt.Errorf("%s is empty", entryName)
+		}
+		return nil
+	}
+	return fmt.Errorf("%s not found in %s", entryName, filepath.Base(zipPath))
 }
 
 func createTar(srcDir, tarPath string) (int, error) {
