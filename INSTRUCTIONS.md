@@ -70,7 +70,7 @@ the Linux x64 Java 21 runtime. The LanRender mod jar (with the custom engine)
 comes from the APK assets. Every file is checked with size and SHA-1 or
 SHA-256. On failure or cancel the partial ZIP is deleted; tap **Create kit ZIP
 again** to retry. The phone needs about 1 GB free for the ZIP plus about
-150 MB temp space (minimum 512 MiB free in its temp area to start).
+150 MB temp space (minimum 400 MiB free in its temp area to start).
 
 The ZIP contains the Windows kit files and the Prism package for the Lubuntu
 laptop:
@@ -346,8 +346,8 @@ For local play without a receiver, keep only `lanrender-0.2.0.jar` in
 `instances/LanRender-1.21.1/minecraft/mods/` and set `"enabled": false` in
 `config/lanrender.json`, then restart. No extra mods are needed. The custom
 engine also uses `"localOptimizations": true`, `"localTerrainBatching": true`,
-`"backgroundThrottle": true`, `"adaptiveUploadBudget": true` and
-`"uploadBudgetKiB": 2048` (the defaults).
+`"backgroundThrottle": true`, `"adaptiveUploadBudget": true`,
+`"uploadBudgetKiB": 2048` and `"abTiming": false` (the defaults).
 
 If another install adds Sodium or Embeddium, LanRender detects it through
 NeoForge `ModList` and turns off its offload and local terrain hooks so the
@@ -374,6 +374,7 @@ or Embeddium.
 | `backgroundThrottle` | `true` | Pause world drawing while the game window has no focus. |
 | `adaptiveUploadBudget` | `true` | Shrink the compact terrain upload budget when frame time rises. |
 | `uploadBudgetKiB` | `2048` | Fast-frame compact terrain upload budget per frame (64 to 65536 KiB). |
+| `abTiming` | `false` | Alternate 10 s of custom terrain and 10 s of stock terrain, then log frame times. Local mode only. |
 
 Missing keys take their defaults. JVM properties `lanrender.host`,
 `lanrender.port`, `lanrender.token` and `lanrender.enabled` override the file.
@@ -426,6 +427,12 @@ retries, use `enabled=false`.
 - The local fast path packs each new chunk mesh once at upload and drops the
   temporary compact copy after GPU upload. It does not skip or disable chunk
   generation.
+- To compare both terrain paths, set `"abTiming": true` in
+  `config/lanrender.json` and restart. The game alternates 10 s of the custom
+  engine and 10 s of stock terrain, logs `A/B timing ...` lines and a cumulative
+  `A/B summary ...` line in `logs/latest.log`, and resets the counters when you
+  join a world. Gaps of 1 second or more are ignored. Set it back to `false`
+  and restart to stop. It needs local terrain mode.
 
 ---
 
@@ -604,6 +611,10 @@ New-NetFirewallRule -DisplayName "LAN Render Receiver" -Direction Inbound -Proto
   `instances/LanRender-1.21.1/minecraft/mods/lanrender-0.2.0.jar` with the new
   `release/lanrender-0.2.0.jar`, then start Prism again. New config keys get
   their defaults on launch.
+- **Compare custom engine and stock terrain:** set `"abTiming": true` in
+  `config/lanrender.json`, restart, play a normal scene for several cycles, and
+  read the `A/B timing ...` and `A/B summary ...` lines in `logs/latest.log`.
+  It needs local terrain mode. Set it back to `false` and restart to stop.
 - **Performance is not better on the A8:** no FPS is guaranteed. Check that
   `minecraft/mods/` has `lanrender-0.2.0.jar`, the config has
   `localOptimizations: true` and `localTerrainBatching: true`, Prism uses the
