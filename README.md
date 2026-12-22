@@ -1,532 +1,725 @@
 # LAN Render Offload
 
-A Minecraft **1.21.1 NeoForge** client mod that moves render math off the game
-PC. Geometry that the client wants to draw is sent over LAN to a small receiver
-app on another PC (target: Windows 11). The receiver does the model-view and
-projection math, clipping, color modulation, approximate lighting and vertex
-assembly, then sends back final vertices. The mod only draws those returned
-vertices with vanilla shaders.
+LAN Render Offload is a Minecraft **1.21.1 NeoForge** client mod and a set of
+tools that move render math from a weak game PC to a stronger PC on the same
+LAN. The weak PC keeps drawing the final triangles. The stronger PC does the
+model-view math, projection, clipping, color modulation, approximate lighting
+and vertex assembly.
 
-The receiver is a dependency-free Go program. It builds as one `.exe` and needs
-no installer or runtime.
+The main target pair is an **AMD A8-6410** Lubuntu PC (the game PC) and a
+**Windows 11** laptop with an **i7-12700K + RTX 3060** (the receiver PC).
 
-This release (0.2.0) adds receiver-side chunk mesh caching, one batched request
-and one GPU draw call per chunk terrain layer, and a fast vertex upload path.
-These changes are designed to reduce CPU and GPU driver work on a weak sender
-such as an AMD A8-6410. Performance was not measured in this environment.
+The project also solves a delivery problem: the Windows laptop may have **no
+internet**. An Android app downloads a complete offline Prism setup on a phone,
+writes one ZIP, and the laptop serves that ZIP to the A8 over the LAN. After
+that, neither the laptop nor the A8 needs internet to install Prism or play.
 
-## Verification status
+Current versions and targets:
 
-What was checked in the build environment (Lubuntu VM, no display):
-
-- The NeoForge 21.1.268 / Minecraft 1.21.1 mod builds with Gradle 9.2.1 and
-  Java 21 (`CI=true ./gradlew build --no-daemon`).
-- Go receiver tests pass (`go test ./...`, 12 tests: projection, clipping,
-  lighting, quad expansion, frame compression, request codecs, batch request
-  and response codecs, mesh cache reuse, mesh revision replacement, AABB
-  culling and compact output).
-- The compiled mod's Java client classes talk to the compiled Linux receiver
-  over a real TCP socket (8 JUnit tests pass): handshake, ping, single geometry
-  draw, second draw on the same connection, wrong-token rejection, and a batch
-  test that uploads a chunk mesh inline, reuses the cached mesh without inline
-  data, receives compact 16-byte records with response compression off, and
-  gets a `mesh missing` entry for an unknown revision.
-- The offline Prism package tool builds and its 5 Go unit tests pass
-  (`cd prism-offline && go test ./...`). A full package build ran on this VM:
-  183 library files and 3890 asset objects were downloaded and checked, the
-  official NeoForge installer ran headless, and `prism-pack.tar` was created
-  (4080 files, 1040 MiB). The served `install-a8.sh` installed the package into
-  a fake Prism data folder on this VM; the installed file list matched the tar
-  and the installed Java runtime reported 21.0.13.1.
-- Starting ForgeWrapper from that installed layout, with the bundled Java 21
-  runtime, the installed libraries and dead HTTP/HTTPS proxies, gave
-  `Cache Hit!` for all six NeoForge processors and started ModLauncher 11.0.5.
-  It then stopped at `glfwInit failed` because this VM has no display. This
-  shows that the first launch needs no downloads up to window creation.
-- `prism-offline` 1.1.0 and `install-a8.sh` can also build the patched NeoForge
-  client files on the A8 without internet. The script seeds the Mojang
-  mappings file and runs five of the six installer processors with the bundled
-  Java 21; the sixth (`DOWNLOAD_MOJMAPS`) is not run. On this VM the five
-  offline steps took about 14 s and produced files byte-identical to the
-  official installer, including both `.cache` files. ForgeWrapper then reported
-  `Cache Hit!` for all six processors and started ModLauncher with dead proxies.
-- The Android kit app (`release/lanrender-kit.apk`, 7.9 MB, debug-signed) builds
-  with `android-app/build-apk.sh`. It was installed and run on an Android 14
-  (API 34) x86_64 emulator. The full flow worked: notification permission, the
-  system file picker (saved `lanrender-offline-kit.zip` in Downloads), the
-  foreground service downloaded 4066 files (976 MiB) and wrote a 1,038,845,373
-  byte ZIP in about 45 s, the UI showed "Kit ZIP saved." and posted the final
-  notification. The ZIP passed `unzip -t`, and its `prism-pack.tar` had the same
-  SHA-256 as a kit produced by the same `KitBuilder` code on a desktop JVM (4073
-  tar entries: 175 libraries, 3890 asset objects, instance files, Java 21
-  runtime, mappings and `data/client.lzma`). After unzipping the desktop kit,
-  the Linux build of `prism-offline serve` served it, and the A8 installer
-  completed in 24 s on a fake Prism folder: 183 library files and 3891 asset
-  files matched the reference build byte-for-byte. Launching ForgeWrapper from
-  that installed layout with the A8 Java 21 runtime and dead proxies gave
-  `Cache Hit!` six times and started ModLauncher; it stopped at `glfwInit failed`
-  (no display).
-
-What was **not** checked:
-
-- The mod was **not launched inside Minecraft** in this environment. Mixin
-  application, in-game rendering, fast-path GL calls, visuals and performance
-  are unverified. Run it on the real client and check `logs/latest.log` and the
-  screen.
-- Prism Launcher itself was not installed or opened in this environment, and
-  the offline installer was not run on the real A8. The package server and
-  install script ran on this Linux VM. `prism-offline.exe` and the Windows kit
-  files were cross-compiled for Windows but were not run on Windows.
-- The Android app was not run on a physical phone; it was run on the API 34
-  x86_64 emulator described above. The Cancel action and the low-storage error
-  path were not exercised.
-- The `.bat` files were not run on Windows; the package server was run as the
-  Linux build of the same Go code.
-- The offline launch stopped at window creation on the VM, so Minecraft
-  loading after that point and in-game behavior with LanRender remain
-  unverified.
-- No FPS or timing benchmark was run on an A8-6410 or on the receiver PC.
-
-## Requirements
-
-- Client PC (Lubuntu or other): Minecraft 1.21.1 with NeoForge 21.1.268 or
-  newer 1.21.1 build, Java 21. A wired LAN connection is recommended.
-- Receiver PC (Windows 11 x64): `lanrender-receiver.exe`, built with
-  `receiver/build-windows.bat` (Go 1.22+), or the copy supplied with the
-  project.
-- Both PCs on the same LAN. TCP port 25570 by default.
-
-## Quick start
-
-### 1. Start the receiver on Windows 11
-
-Build `lanrender-receiver.exe` with `receiver/build-windows.bat`, or use the
-prebuilt copy supplied with the project. Put `lanrender-receiver.exe` and
-`run-receiver.bat` in one folder and double-click `run-receiver.bat`, or run:
-
-```bat
-lanrender-receiver.exe -listen :25570 -token change-me -cache-mb 2048
-```
-
-Set the same token on both sides. Replace `change-me` with your own secret.
-If Windows Firewall asks, allow the app on private networks. You can also allow
-the port from an administrator PowerShell:
-
-```powershell
-New-NetFirewallRule -DisplayName "LAN Render Offload" -Direction Inbound -Protocol TCP -LocalPort 25570 -Action Allow -Profile Private
-```
-
-Useful flags:
-
-| Flag | Default | Meaning |
+| Part | Version | Target |
 | --- | --- | --- |
-| `-listen` | `:25570` | TCP address. Use `0.0.0.0:25570` or `:25570` to accept LAN clients. |
-| `-token` | empty | Shared secret. Empty disables authentication; do not use that on a shared LAN. |
-| `-cache-mb` | `2048` | Maximum MB of parsed chunk meshes cached per client connection. The cache is dropped when the client disconnects. |
-| `-quiet` | false | Turn off the 5-second statistics lines. |
+| Mod | 0.2.0 | Minecraft 1.21.1, NeoForge 21.1.268, Java 21 |
+| Receiver | v2 (protocol version 2) | Windows 11 x64 (Go builds for any OS) |
+| `prism-offline` | 1.1.0 | Windows 11 builder/server; Linux x64 binary also builds |
+| LAN Render Kit (Android app) | 1.0.0 | Android 8.0+ (API 26+), package `org.lanrender.offlinekit` |
 
-### 2. Install the mod on the client
+GitHub repository:
+`https://github.com/IeatThreadrippersForBreakfast86/lan-render-offload`
 
-1. Install NeoForge 1.21.1 for Minecraft 1.21.1 and start the game once.
-2. Put `lanrender-0.2.0.jar` into the instance `mods` folder.
-3. Start the game once. It creates `config/lanrender.json` in the instance
-   folder. Close the game.
-4. Edit `config/lanrender.json` and set `receiverHost` and `token` (and
-   `receiverPort` if you changed it).
-5. Start the game and join a world. The log shows
-   `Connected to LAN render receiver at <host>:<port>` when the link works.
+For setup, build and usage steps, see [`INSTRUCTIONS.md`](INSTRUCTIONS.md).
+For the full wire format, see [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
 
-You can skip editing the file by passing JVM properties in the launcher:
-`-Dlanrender.host=192.168.1.50 -Dlanrender.port=25570 -Dlanrender.token=change-me`.
-`-Dlanrender.enabled=false` turns the mod off without removing it.
+---
 
-### Configuration (`config/lanrender.json`)
+## 1. What the project does
 
-| Key | Default | Meaning |
+The project has two linked goals.
+
+### Move render math off a weak PC
+
+Minecraft on the A8 computes and submits a large amount of geometry every
+frame. LAN Render Offload lets the mod collect that geometry, send it over TCP
+to the receiver on the laptop, and draw the vertices that come back. The
+receiver does the heavy CPU math:
+
+- Combines model-view and projection matrices.
+- Transforms chunk vertices in double precision.
+- Culls chunks outside the view with an AABB test.
+- Clips triangles and lines against the view volume.
+- Applies color modulation and approximate lightmap/sky/gamma lighting.
+- Assembles one combined vertex buffer in chunk draw order.
+
+The A8 GPU still presents the final triangles, so the mod keeps Minecraft's
+normal blend, depth, cull and cutout state. The work moved to the laptop is the
+per-frame geometry and vertex processing that is expensive on the A8-6410.
+
+### Deliver an offline Prism instance to an internet-free laptop and A8
+
+The Android app **LAN Render Kit** does all internet downloads on a phone. It
+downloads Minecraft 1.21.1, LWJGL 3.3.3, NeoForge 21.1.268, the asset index and
+all asset objects, the Linux x64 Java 21 runtime, the LanRender mod and the
+data needed to build the patched NeoForge client files. It writes one kit ZIP.
+
+On the laptop, the kit contains a Windows package server. The server offers the
+package and an install script to the A8 over the LAN. The A8 script copies the
+files into Prism and builds the remaining NeoForge client files locally with
+the bundled Java 21. Prism then has every library, asset, mapping and patched
+client jar on disk, so it can launch the instance offline.
+
+---
+
+## 2. What it can do
+
+### Rendering capabilities
+
+- Batch all visible chunk sections of a terrain layer into one request.
+- Cache parsed chunk meshes on the receiver per connection, so normal frames
+  send only small mesh references and offsets.
+- Send each changed chunk mesh only once per connection and revision.
+- Draw a whole chunk layer with one GPU buffer upload and one draw call.
+- Offload large immediate-mode draws that use the vanilla position/color or
+  position/texture/color shaders.
+- Offload triangles, triangle strips, triangle fans, quads, debug lines and
+  debug line strips.
+- Choose a compact 16-byte untextured output or a 24-byte textured output.
+- Turn off response compression on a fast LAN to save sender CPU time.
+- Reuse the last clipped result for a layer when the view and state did not
+  change, for example with an open inventory or a still camera.
+- Keep playing with normal local Minecraft rendering when the receiver is
+  missing or a draw fails (`failOpen`).
+- Act as a fully local mod with no connection attempts when `enabled` is false.
+
+### Offline delivery capabilities
+
+- Download and verify every file needed for an offline Prism instance on an
+  Android phone.
+- Write the result as one ZIP directly to a user-chosen file (for example
+  Downloads) with the Android Storage Access Framework.
+- Run as an Android foreground service with progress and a final notification.
+- Cancel a build and remove the partial ZIP.
+- Serve the offline package from a Windows laptop with no internet.
+- Render an A8 install script on the fly with the laptop's LAN address and the
+  chosen receiver token.
+- Resume interrupted package downloads over HTTP Range.
+- Build the patched NeoForge client files on the A8 without internet by running
+  five NeoForge processors with the bundled Java 21.
+- Create a ready Prism instance named **LAN Render 1.21.1** with the mod and a
+  `lanrender.json` config already in place.
+- Build the full package on a laptop instead when the laptop has internet.
+
+### Reliability and safety features
+
+- HTTPS-only downloads in the Android app with up to 8 redirects.
+- Size and SHA-1 or SHA-256 verification of every downloaded file.
+- Up to four download attempts with backoff, and HTTP Range resume on the
+  phone, the laptop builder and the A8 install script.
+- Per-connection mesh cache with least-recently-used eviction and a size limit.
+- Frame size limit of 160 MiB and batch output limit of 128 MiB on the
+  receiver.
+- Path traversal checks in the Go package tool and the Android tar writer.
+- Clear failure path in the mod: stock draws are replayed locally when
+  `failOpen` is on.
+
+---
+
+## 3. Architecture and data flow
+
+### Parts of the system
+
+| Part | Where it runs | Role |
 | --- | --- | --- |
-| `enabled` | `true` | Master switch. |
-| `receiverHost` | `127.0.0.1` | Receiver IP or hostname on the LAN. |
-| `receiverPort` | `25570` | Receiver TCP port. |
-| `token` | `""` | Must match the receiver `-token` value. |
-| `failOpen` | `true` | If the receiver is down or rejects a draw, draw it locally instead. If `false`, failed draws are dropped. |
-| `connectTimeoutMs` | `300` | TCP connect timeout. |
-| `requestTimeoutMs` | `3000` | Timeout waiting for one draw result. |
-| `autoReconnectMs` | `2000` | Wait time before reconnecting after a failure. |
-| `compression` | `true` | zlib-compress request frames larger than 256 bytes (best-speed level). |
-| `responseCompression` | `true` | Let the receiver zlib-compress response frames. Set `false` on a fast LAN if the sender CPU is the bottleneck and bandwidth is spare. |
-| `immediateMinVertices` | `4096` | Immediate-mode draws with fewer vertices stay on the local GPU, avoiding a network round trip for small entity, particle and GUI batches. |
+| `mod/` | A8 game PC, inside Minecraft 1.21.1 NeoForge | Hooks Minecraft render calls, sends draw requests, draws returned vertices, replays local draws on failure |
+| `receiver/` | Laptop (Windows 11) | Accepts TCP draw requests, caches meshes, computes clipped and lit vertices, returns output buffers |
+| `prism-offline/` | Laptop (Windows 11) | Builds a Prism package when internet exists; serves a package and install script over LAN with no internet |
+| `android-app/` | Phone (Android 8+) | Downloads all game files over the internet and writes the offline kit ZIP |
+| `prism-offline/install-a8.sh.tmpl` | A8 (Lubuntu) via download from laptop | Installs the package into Prism, installs Java 21, builds local NeoForge client files, creates the instance |
 
-Keys missing from an existing file take their default values.
+### Two loops
 
-## Offline Prism package for the A8 PC
+**Gameplay loop (while playing):**
 
-Prism Launcher downloads game files over HTTPS and checks their hashes, so a
-plain LAN file server cannot answer Prism's download requests directly. Instead,
-a kit holds every file plus a small package server. The A8 installer copies the
-files into the Prism data folder and adds a ready-to-use instance. Prism then
-needs no downloads and no internet access.
-
-### Steps with the Android app (no internet on the laptop)
-
-Use this when the Windows laptop has **no internet**. The phone does all the
-internet downloads and makes one ZIP.
-
-1. Install `lanrender-kit.apk` on an Android 8.0+ phone and start **LAN Render
-   Kit**. Tap **Create kit ZIP** and choose a save location such as Downloads.
-   The phone needs Wi-Fi and internet. It downloads Minecraft 1.21.1, NeoForge
-   21.1.268, all 3890 asset objects, Java 21 and LanRender 0.2.0, then writes
-   one ZIP of about 1 GB. Keep the app open or in the background; it runs a
-   foreground service with a progress notification. Allow notifications if
-   Android asks.
-2. Copy the ZIP to the Windows laptop and unzip the whole folder. Double-click
-   `START-HERE.bat` and keep the window open. If Windows Firewall asks, allow
-   access on private networks. The window shows a LAN URL (for example
-   `http://192.168.1.50:25571`) and two commands. The laptop needs no internet.
-3. On the A8 (same LAN), close Prism Launcher and run the two commands from the
-   laptop window:
-
-   ```bash
-   curl -fsSL http://192.168.1.50:25571/install-a8.sh -o install-a8.sh
-   bash install-a8.sh
-   ```
-
-   The A8 downloads the package over LAN and installs the libraries, assets,
-   Java 21 runtime and instance. It also builds the last NeoForge client files
-   locally with the bundled Java 21, without internet: the kit supplies the
-   Mojang mappings file and `data/client.lzma`, and the script runs five
-   NeoForge processors on disk. The script finds the Prism data folder (or use
-   `--prism-dir`). Options: `--host <laptop-ip>`, `--token <token>`, `--server
-   <url>`, `--prism-dir <path>`, `--replace-instance`, `--keep-cache`. Keep the
-   laptop server running until the download ends.
-4. On the laptop, double-click `run-receiver.bat` with the same token (default
-   `change-me`). Keep that window open too. On the A8, start Prism Launcher,
-   select `LAN Render 1.21.1`, open Launch and click **Launch Offline**, then
-   open a single-player world.
-
-The kit ZIP contains:
-
-- `prism-pack.tar`: libraries, 3890 asset objects, the Java 21 runtime for Linux
-  x64 (Eclipse Temurin JRE), the `LanRender-1.21.1` instance files, the mod,
-  the Mojang mappings file and `data/client.lzma` (about 0.96 GB).
-- `prism-offline.exe` and `START-HERE.bat`: package server for Windows.
-- `lanrender-receiver.exe` and `run-receiver.bat`: render receiver for Windows.
-- `README.txt`: short steps.
-
-### Alternative: build the package on the laptop (laptop has internet)
-
-If the laptop has internet, `prism-offline.exe` can build the package itself
-and serve it. In that case the patched NeoForge client files are already in
-the tar and the A8 skips the local processor step.
-
-The package contains:
-
-- Libraries for Minecraft 1.21.1, LWJGL 3.3.3 and NeoForge 21.1.268, plus the
-  patched client jars and mappings that the official NeoForge installer creates.
-- The Minecraft 1.21.1 asset index and all 3890 asset objects.
-- A Java 21 runtime for Linux x64 (Eclipse Temurin JRE) for the A8.
-- The `LanRender-1.21.1` instance: `mmc-pack.json`, local component patches,
-  `lanrender-0.2.0.jar` and a `config/lanrender.json` with the receiver address
-  and token.
-
-### Steps (laptop builds the package)
-
-1. On the Windows laptop, put these files in one folder: `prism-offline.exe`,
-   `run-prism-offline.bat` and `lanrender-0.2.0.jar`. The laptop needs internet
-   access for the first run. Double-click `run-prism-offline.bat`. It downloads
-   about 1.1 GB from Mojang, NeoForge and Adoptium, checks every file, builds
-   `prism-pack\prism-pack.tar` (about 1.04 GB), then serves it. The first build
-   takes a few minutes; later runs reuse the package. If Windows Firewall asks,
-   allow the app on private networks (TCP port 25571).
-2. On the A8 (same LAN), close Prism Launcher and run these commands in a
-   terminal, with the IP address shown by the laptop window:
-
-   ```bash
-   curl -fsSL http://192.168.1.50:25571/install-a8.sh -o install-a8.sh
-   bash install-a8.sh
-   ```
-
-   The script finds the Prism data folder (or use `--prism-dir`), downloads the
-   package over LAN, installs the libraries, assets, Java runtime and instance,
-   and writes `receiverHost` and `token` into `config/lanrender.json`. Options:
-   `--host <laptop-ip>`, `--token <token>`, `--server <url>`, `--prism-dir
-   <path>`, `--replace-instance`, `--keep-cache`. Keep the laptop server
-   running until the download ends.
-3. On the laptop, stop the package server (Ctrl+C), then start
-   `run-receiver.bat` with the same token (default `change-me`).
-4. On the A8, start Prism Launcher, select `LAN Render 1.21.1`, open Launch and
-   click **Launch Offline**, then open a single-player world.
-
-To set a different token or receiver address for the A8, start the tool
-manually:
-
-```bat
-prism-offline.exe run -token my-secret -host 192.168.1.50
-prism-offline.exe serve -token my-secret
-prism-offline.exe build -mod lanrender-0.2.0.jar
+```
+A8: Minecraft + LanRender mod
+      |  collects chunk draws and large immediate draws
+      |  DRAW_BATCH_REQUEST / DRAW_REQUEST  (TCP 25570)
+      v
+Laptop: lanrender-receiver
+      |  mesh cache, matrix math, culling, clipping, lighting
+      |  DRAW_BATCH_RESPONSE / DRAW_RESPONSE
+      v
+A8: Minecraft + LanRender mod
+      |  one GPU upload and one draw per layer, vanilla shaders
+      v
+Screen
 ```
 
-The server prints the exact URL to use on the A8. TCP port 25571 is used for
-the package server; port 25570 is the render receiver. `serve` needs no
-internet access. Run `prism-offline.exe help` for all flags.
+**Offline delivery loop (one time):**
 
-Notes:
+```
+Phone (internet)
+  LAN Render Kit downloads 4066 files from Prism meta, Mojang, NeoForge,
+  Adoptium and the APK assets
+      |
+      |  writes lanrender-offline-kit.zip
+      v
+Laptop (no internet)
+  Unzipped kit: prism-pack.tar + prism-offline.exe + receiver + scripts
+  prism-offline serve listens on TCP 25571
+      |
+      |  /install-a8.sh and /prism-pack.tar over HTTP on the LAN
+      v
+A8 (no internet)
+  install-a8.sh copies libraries and assets into Prism
+  installs bundled Java 21 into Prism
+  runs 5 NeoForge processors locally to build patched client files
+  creates Prism instance LanRender-1.21.1 with the mod and config
+      |
+      v
+A8 Prism launches the instance offline; the gameplay loop uses TCP 25570
+```
 
-- The phone app or `prism-offline build` needs internet; the A8 and the
-  laptop server need none. The phone needs about 1 GB free for the ZIP plus
-  about 150 MB of temporary space while it builds the ZIP.
-- The package is an uncompressed tar file of about 0.96-1.04 GB. During install
-  the A8 cache holds the archive and unpacked files, so allow about 2.2 GB
-  free. The phone kit ZIP is about 1.04 GB.
-- Do not run the A8 installer while Prism is open. A second run keeps the
-  existing instance unless `--replace-instance` is given; that flag deletes the
-  instance folder, including its worlds and settings.
-- If the A8 cannot reach the printed IP, run `prism-offline.exe serve -host <ip>`
-  with the laptop's LAN IP, allow the port in Windows Firewall, and try again.
+Ports: **25571/tcp** for the package server, **25570/tcp** for the render
+receiver.
 
-## Design for a weak sender CPU (A8-6410) and a fast receiver
+---
 
-- **One request per chunk terrain layer.** `LevelRenderer.renderSectionLayer`
-  normally draws every visible chunk section with a `VertexBuffer.draw()` call.
-  The mod collects those draws and sends one `DRAW_BATCH_REQUEST` at the end of
-  the layer with the shared matrices, lighting state, viewport and layer
-  texture. The stock VAO bind and draw for each chunk are skipped.
-- **Chunk meshes are cached on the receiver.** Each static `VertexBuffer` gets
-  a stable mesh id and an incrementing revision at `upload` time. The client
-  sends the vertex layout and vertex/index bytes only when the receiver does
-  not have that id and revision. Normal frames send only small per-chunk
-  records (id, revision, 3 floats offset) plus the matrices. The mesh cache is
-  per connection and capped by `-cache-mb`; a new connection (or a reconnect)
-  makes the client resend the meshes one time.
-- **One GPU upload and one draw call per layer.** The receiver returns one
-  combined vertex buffer for the layer. The client uploads it once with
-  `glBufferData` into a persistent VAO/VBO and draws all returned triangles
-  with a single `glDrawArrays`. Each triangle keeps the original chunk order.
-- **Fast output vertex formats.** Textured layers get 24-byte records
-  (NDC xyz, UV, RGBA) that match `POSITION_TEX_COLOR`; untextured layers get
-  16-byte records (NDC xyz, RGBA) that match `POSITION_COLOR`. The client uses
-  the vanilla `position_tex_color` / `position_color` shaders with identity
-  matrices and the original texture, so RenderType blend, depth, cull and
-  cutout state still applies.
-- **Receiver-side culling and static-frame cache.** Before per-triangle
-  clipping, the receiver tests each chunk AABB against the six clip planes. It
-  also stores the last clipped output per mesh keyed by matrices, offset,
-  color, sky darken, gamma and output format, so an unchanged view (for
-  example an open inventory or a still camera) reuses the previous result.
-- **Lower client overhead.** Request and response buffers are pooled on the
-  client. Request compression uses zlib best-speed. Untextured batches use the
-  compact output format. `responseCompression=false` can remove zlib inflate
-  work from the sender when the LAN has spare bandwidth.
-- **Simple failure path.** If the receiver is unreachable, a chunk batch fails,
-  or fast drawing fails, `failOpen=true` replays the cancelled stock draws with
-  the original chunk shader and offset. Small immediate draws never leave the
-  local GPU.
+## 4. How the render offload works
 
-### Tuning notes for the sender
+### Mod hooks
 
-- Start with the defaults. On a 1 Gbit/s wired LAN, try
-  `"responseCompression": false` if the game is CPU-bound; on a slow or busy
-  link keep it `true`.
-- Raise `immediateMinVertices` if entity/particle-heavy scenes stutter from
-  round trips; lower it if large modded immediate batches cost too much GPU
-  time on the sender.
-- Keep the receiver cache at the default 2048 MB unless many players or very
-  high render distances need more; the receiver PC has plenty of RAM.
-- Set a normal render distance. More visible chunks mean more receiver output
-  vertices to transfer each frame, and the LAN link is then the limit.
+The mod is a client-only NeoForge mod. Its mixins attach to the shared render
+submission path used by most Minecraft rendering:
 
-## How it works
-
-The mod hooks the shared client render submission path:
-
-- `LevelRenderer.renderSectionLayer`: starts a chunk batch, redirects the
-  per-chunk `VertexBuffer.bind()` call so the receiver can handle the chunk
-  without a stock VAO bind, and flushes the batch right before
-  `ShaderInstance.clear()`.
-- `VertexBuffer.draw`: cancels the stock draw when the following draw was
-  claimed by the chunk batch.
-- `VertexBuffer.upload`: copies static chunk meshes (position, color, UV0,
-  lightmap UV2) to the CPU mesh snapshot and increments the mesh revision.
-- `BufferUploader.draw` / `drawWithShader`: immediate batches above
-  `immediateMinVertices` are offloaded; small batches stay local.
-- `RenderType` / `CompositeState` / `TextureStateShard`: duck-interface mixins
+- `LevelRenderer.renderSectionLayer`
+  - At the start of a terrain layer, the mod pushes the render type and starts
+    a chunk batch.
+  - A redirect on each chunk `VertexBuffer.bind()` call gives the mod a chance
+    to queue the chunk and skip the stock VAO bind.
+  - Before `ShaderInstance.clear()`, the mod sends the collected batch and
+    draws the returned vertices.
+  - At the end of the layer, the batch state is cleared.
+- `VertexBuffer.draw`: cancels the stock draw when the following draw belongs
+  to the queued batch.
+- `VertexBuffer.upload`: keeps a CPU snapshot of each static mesh (position,
+  color, UV0, lightmap UV2 and index data), assigns a stable mesh id and
+  increments the mesh revision. Snapshot work is skipped while a `RenderType`
+  is active because those uploads belong to immediate draws.
+- `BufferUploader.draw` and `BufferUploader.drawWithShader`: large immediate
+  draws go to the receiver; small draws stay local.
+- `RenderType`, `CompositeState`, `TextureStateShard`: duck-interface mixins
   read the layer texture so textured draws keep their original texture.
 - `RenderSystem._setShaderTexture`: tracks the texture of simple direct draws.
 
-The receiver decodes vertex formats once when a chunk mesh is uploaded, stores
-parsed vertices and indices, and on each batch:
+### Chunk batches and mesh cache
 
-1. Refreshes or looks up each mesh by id and revision.
-2. Combines projection and model-view once, then transforms cached vertices
-   and adds the per-chunk offset in double precision.
-3. Culls chunks whose AABB is outside a clip plane.
-4. Clips primitives against the six frustum planes in homogeneous clip space,
-   interpolating color and UV.
-5. Modulates color by `ColorModulator`, multiplies lightmap by sky darken and
-   gamma, converts to sRGB bytes.
-6. Packs 24-byte or 16-byte output records into one combined buffer.
+For one chunk terrain layer, the mod collects every chunk that the receiver can
+handle. If the receiver is not connected yet and `failOpen` is true, the mod
+lets the stock path draw the chunk immediately. If no connection is possible,
+the whole layer stays local.
 
-If a mesh is missing or its revision does not match, only that entry reports
-`mesh missing`; the client clears its uploaded marker once and resends the mesh
-in the next batch, or replays that chunk locally when `failOpen` is on.
+When connected, the mod builds one `DRAW_BATCH_REQUEST` with:
 
-## Limitations
+- Shared matrices, viewport, sky darken, gamma, color modulator and texture.
+- One entry per chunk: mesh id, revision, flags and chunk offset.
+- Inline mesh data only when the receiver does not yet have that mesh id and
+  revision for the current connection epoch.
 
-This is not a universal replacement for every renderer in every mod. Known
-limits:
+The receiver keeps chunk meshes in a per-connection cache. A new connection
+starts with an empty cache and a higher connection epoch, so the client sends
+each mesh again once after a reconnect. Each inline mesh replaces an older
+revision with the same id. Cache entries are evicted least-recently-used when
+the cache reaches `-cache-mb` (default 2048 MB). A non-inline entry with a
+missing mesh or old revision returns `mesh missing`; the client clears its
+uploaded marker so that mesh is sent inline in the next batch. When `failOpen`
+is true, only the failed chunks are replayed locally.
 
-- **No in-game test yet.** Compilation and protocol tests do not prove that
-  every mixin target applies or that the picture is correct.
-- **Shaders and custom GL stays local.** Mods that call raw OpenGL, use custom
-  shaders with extra uniforms, render to framebuffers, or do post-processing do
-  not go through the offload hook (fail-open keeps them visible). Direct
-  `BufferUploader` calls outside a `RenderType` are only offloaded when they use
-  a simple vanilla position/color/texture shader.
-- **Wide lines stay local.** 1.21.1 `Mode.LINES` / `Mode.LINE_STRIP` are
-  expanded by the `rendertype_lines` shader. Those draws stay on the stock
-  path. `DEBUG_LINES` and `DEBUG_LINE_STRIP` are true GL line modes, so large
-  immediate batches of them are offloaded as GL lines. `LineWidth` other than 1
-  is not reproduced.
-- **Sorted translucent chunk terrain stays local.** Its resort step uploads a
-  new index buffer after the mesh snapshot, so translucent chunks keep the
-  stock path. Translucent entities and other immediate batches are offloaded
-  with their sorted indices.
-- **Sky, stars, clouds, weather and other static buffers outside chunk layers**
-  keep the stock path.
-- **No fog.** Fog uniforms and fog blending are not sent, so distant terrain
-  has no distance fog when drawn through the receiver.
-- **Approximate lighting.** Lightmap UV2 is sampled per vertex with sky darken
-  and gamma; block light color, held-light flicker, directional face shading,
-  entity hurt flash, potion glint, armor overlay, item glint and custom light
-  maps are not reproduced.
-- **Generic shaders only.** Textures, vertex color, lightmap, UV and positions
-  are supported. Overlay UV1, normals, custom vertex attributes and resource
-  pack core shaders are ignored.
-- **CPU meshes in RAM.** Each static `VertexBuffer` keeps a CPU snapshot for
-  offloading and reconnects. This increases client memory use (roughly the
-  vertex and index byte size of each visible chunk layer). Lowering render
-  distance reduces it. The receiver also holds parsed meshes up to
-  `-cache-mb` per connection.
+### Receiver pipeline
+
+For each batch, the receiver (`receiver/engine.go`):
+
+1. Validates and parses inline meshes into cached vertex and index records and
+   stores their bounds.
+2. Looks up every non-inline entry by mesh id and revision.
+3. Computes `Projection * ModelView` once for the whole batch.
+4. Checks a per-mesh result cache keyed by matrices, chunk offset, color
+   modulator, sky darken, gamma and record size. An unchanged key reuses the
+   previous output bytes, including an empty result for culled meshes.
+5. Tests each mesh AABB (8 corners transformed to clip space) against the six
+   clip planes. Chunks completely outside one plane are skipped.
+6. Transforms vertices to clip space in double precision, applies color
+   modulation and lightmap/sky/gamma brightness, clamps color, then clips each
+   primitive against `-w <= x, y, z <= w`, interpolating `w`, UV and RGBA.
+7. Divides surviving vertices by `w`, packs them into output records, appends
+   them to one combined buffer and records each entry's vertex range.
+
+The receiver does not apply fog, overlays, normals, custom shaders or full
+block-light color. It is designed for the generic position/color/texture
+rendering that vanilla chunk terrain and many simple draws use.
+
+### Output formats and drawing
+
+| Layer type | Record size | Contents | Client shader |
+| --- | --- | --- | --- |
+| Textured | 24 bytes | NDC xyz, UV, RGBA | vanilla `position_tex_color` |
+| Untextured | 16 bytes | NDC xyz, RGBA | vanilla `position_color` |
+
+Records are little-endian, matching GPU buffers. The client uploads the
+combined buffer into a persistent VAO/VBO once and draws the whole batch with
+one `glDrawArrays` call for triangles or GL lines. Blend, depth, cull and
+cutout state from the original `RenderType` still applies. The texture is the
+original layer texture; matrices are identity because the vertices are already
+in normalized device coordinates.
+
+### Immediate draws
+
+`BufferUploader` draws below `immediateMinVertices` (default 4096) stay on the
+local GPU to avoid network round trips for small entity, particle and GUI
+batches. Larger immediate draws are sent as stateless `DRAW_REQUEST` messages.
+A direct `BufferUploader` call without an active `RenderType` is offloaded only
+when it uses a vanilla position/color or position/texture/color shader.
+`Mode.LINES` and `Mode.LINE_STRIP` stay local because the 1.21.1 line shader
+expands them. `DEBUG_LINES` and `DEBUG_LINE_STRIP` are true GL line modes and
+can be offloaded.
+
+### Fallback and standalone operation
+
+- If `enabled` is false (`config/lanrender.json` or JVM property
+  `lanrender.enabled`), the mod skips offload rules and never connects.
+  Minecraft renders normally. Static meshes are still copied to CPU memory by
+  the upload hook.
+- If `failOpen` is true and the receiver is unreachable or rejects a draw, the
+  cancelled stock draws are replayed with the original shader and chunk offset.
+  The mod retries the connection every `autoReconnectMs` (default 2000 ms); a
+  failed attempt can block the render thread for up to `connectTimeoutMs`
+  (default 300 ms).
+- If a mesh or entry fails inside an otherwise successful batch, only those
+  chunks are replayed locally.
+- If fast drawing itself throws an error, the batch is replayed locally and the
+  error is logged (rate-limited to one log line per 10 seconds).
+
+### Wire protocol
+
+The protocol is documented in full in [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
+In short:
+
+- TCP, one connection per Minecraft client, protocol version 2.
+- `HELLO` / `WELCOME` handshake carries the protocol version, a shared token
+  and a client name.
+- Messages are `DRAW_REQUEST` (id 3), `DRAW_RESPONSE` (4), `PING` (5), `PONG`
+  (6), `DRAW_BATCH_REQUEST` (7) and `DRAW_BATCH_RESPONSE` (8).
+- Requests are strictly sequential: one request is in flight at a time.
+- Frame header: 4-byte total length, 1-byte type, 1-byte flags, 4-byte
+  uncompressed length. Header integers are big-endian; vertex and index blobs
+  are little-endian.
+- Payloads of at least 256 bytes use zlib best-speed compression when it makes
+  the payload smaller. Responses can be forced uncompressed with a request flag.
+- Frames are limited to 160 MiB, batch output to 128 MiB, a single request mesh
+  to 96 MiB and one batch entry mesh to 32 MiB.
+- Mesh bodies describe the vertex format as element records (offset, type,
+  usage, UV index, component count), plus primitive mode, index mode, vertex
+  blob and optional index blob.
+- There is no TLS. The token is the only access check.
+
+### Design intent for performance
+
+The mod is built around reducing work on the sender CPU and GPU driver:
+
+- One request per terrain layer instead of one network operation per chunk.
+- Receiver mesh cache so mesh bytes are not resent every frame.
+- One GPU upload and one draw per layer instead of one bind and draw per chunk.
+- Compact vertex records and optional response compression.
+- Static-frame result cache and AABB culling on the receiver to skip unchanged
+  or off-screen work.
+- Fail-open replay so the game stays usable when the receiver is missing.
+
+Performance was **not** measured on an A8-6410 or on the receiver PC. The link
+bandwidth and client zlib inflate cost set a ceiling; see the limits section.
+
+---
+
+## 5. How the offline Prism delivery works
+
+### Why a package server is needed
+
+Prism Launcher normally downloads game files from Mojang, NeoForge and
+Adoptium over HTTPS. A plain LAN file share cannot answer those requests. Also
+NeoForge's first launch normally tries to download the Mojang mappings file
+before it builds the patched client. The offline design avoids both problems:
+
+1. Every file Prism and NeoForge need is collected into one package tar.
+2. A small server on the laptop serves that tar and an install script over
+   HTTP on the LAN.
+3. The A8 install script copies the files directly into Prism's data folder
+   and creates a local-patch instance, so Prism needs no meta server.
+4. The remaining NeoForge client files are built on the A8 from local inputs
+   only, with the bundled Java 21.
+
+### The Android app (LAN Render Kit)
+
+The app is written in Java with no AndroidX and no Gradle.
+
+- **MainActivity**: single screen built in code, notification permission
+  request on Android 13+, system file picker (`ACTION_CREATE_DOCUMENT`),
+  progress display, Cancel action, and polling of shared state.
+- **KitService**: foreground service of type `dataSync`. It extracts seven kit
+  files from APK assets into app cache, opens the chosen output file through
+  the Storage Access Framework, streams the ZIP, and posts progress and final
+  notifications. On failure or cancel it deletes the partial ZIP and temp
+  files.
+- **KitState**: thread-safe state shared by the UI and service.
+- **KitBuilder**: pure Java downloader, tar writer and ZIP writer with no
+  Android imports. It also runs on a desktop JVM.
+- **KitBuilderCli** (`android-app/tools/`): desktop test harness for
+  `KitBuilder`.
+
+`KitBuilder` flow:
+
+1. Fetch the three Prism metadata files and check uid/version.
+2. Build a deduplicated, sorted list of libraries from `libraries`,
+   `mavenFiles` and `mainJar`. The NeoForge installer jar must be present.
+3. Fetch asset index `17`, verify its SHA-1 and size, and build a sorted list
+   of unique asset objects from its 3890 hashes.
+4. Add the Java 21 runtime (SHA-256) and the Mojang mappings file (SHA-1).
+5. Stream the ZIP: small kit files first, then `prism-pack.tar` stored without
+   deflate. The tar writer adds instance files, the asset index, the mod, then
+   downloads and adds assets, mappings, libraries and the runtime in batches.
+6. In the library batches, after downloading the NeoForge installer jar, it
+   extracts `data/client.lzma` and adds it to the tar.
+
+Download details: HTTPS only, up to 8 redirects, 30 s connect and 60 s read
+timeouts, `Accept-Encoding: identity`, four attempts with 1/2/3 s backoff,
+HTTP Range resume for partial files, and SHA-1/SHA-256/size checks before a
+file enters the tar. Eight download threads run at a time. Temporary batch
+files live in the app cache and are deleted after each batch. Before starting,
+the app requires at least 512 MiB free in its temp area.
+
+### What the kit contains
+
+The phone kit ZIP:
+
+```
+lanrender-offline/
+  START-HERE.bat
+  README.txt
+  run-receiver.bat
+  lanrender-receiver.exe
+  prism-offline.exe
+  prism-pack.tar
+```
+
+`prism-pack.tar` (4073 entries, about 0.96 GB):
+
+- `instance/mmc-pack.json` and three local patch files in
+  `instance/patches/` for `net.minecraft`, `org.lwjgl3` and `net.neoforged`.
+  Prism reads these local patches instead of the online meta server.
+- `instance/minecraft/mods/lanrender-0.2.0.jar`.
+- `assets/indexes/17.json` and 3890 objects under `assets/objects/`.
+- 174 library artifacts plus the Mojang mappings file under `libraries/`.
+- `jre/OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz`.
+- `data/client.lzma`, the NeoForge client binary patch.
+
+The kit does not include the patched NeoForge client outputs. The A8 installer
+builds them locally.
+
+### Package building on a laptop with internet
+
+`prism-offline build` does the same collection on a PC with internet, with
+these differences:
+
+- It runs the official NeoForge installer headless once, merges every produced
+  library file (patched client jars, mappings, caches) into the package, and
+  still extracts `data/client.lzma` into the package.
+- The resulting `prism-pack.tar` has about 4080 entries. Because the seven
+  patched outputs are already present, the A8 installer skips the local
+  processor step.
+- It downloads a Windows Java runtime as well when the host is Windows, for
+  the installer step only. The package always contains the Linux x64 Java 21
+  runtime for the A8.
+
+### The package server
+
+`prism-offline serve` is a small Go HTTP server on port 25571. It needs no
+internet and serves:
+
+- `/` - plain text status page with package name and size, default receiver
+  address and token, and the two A8 commands.
+- `/install-a8.sh` - the install template rendered with the server URL, laptop
+  host and token.
+- `/prism-pack.tar` - the package file through `http.ServeFile`, which
+  supports HTTP Range for resumed downloads.
+
+The server detects LAN IPv4 addresses without sending internet traffic: a UDP
+dial to a documentation address finds the outgoing interface address, and
+interface addresses are added as fallbacks. Private addresses are preferred.
+`-host` overrides detection. `-token` must match `[A-Za-z0-9._-]{1,128}` and is
+written into the install script and printed. The HTTP server itself has no
+password and no TLS.
+
+### The A8 install script
+
+`install-a8.sh` is rendered from `prism-offline/install-a8.sh.tmpl`. Its
+defaults come from the server; options override them. Main behavior:
+
+1. Validate the token, receiver host and server URL. Require `tar` and `curl`
+   or `wget`.
+2. Find the Prism data folder (`$XDG_DATA_HOME/PrismLauncher`,
+   `~/.local/share/PrismLauncher`, or the Flatpak data path), or accept
+   `--prism-dir`. Refuse to overwrite an existing instance unless
+   `--replace-instance` is given.
+3. Download the package into
+   `${XDG_CACHE_HOME:-~/.cache}/lanrender-prism/prism-pack.tar`, and resumes a
+   partial download.
+4. Unpack the tar into a cache `unpack` folder, check that `libraries`,
+   `assets`, `instance` and `jre` exist, and copy libraries and assets into
+   the Prism data folder.
+5. Extract the single Java runtime archive into
+   `<Prism data>/lanrender-jre21` and run `bin/java -version`.
+6. If any of the seven patched NeoForge outputs are missing, build them
+   locally with the bundled Java 21 and the installed libraries:
+   - `MCP_DATA`: extract NeoForm mappings from
+     `neoform-1.21.1-20240808.144430.zip`.
+   - `MERGE_MAPPING`: merge NeoForm mappings with the shipped client mappings.
+   - `jarsplitter`: split `minecraft-1.21.1-client.jar` into slim and extra
+     jars.
+   - `AutoRenamingTool` (`net.neoforged.art.Main`): rename slim classes to SRG
+     names with annotation, id, source and record fixes.
+   - `binarypatcher`: apply `data/client.lzma` to the SRG jar and produce
+     `neoforge-21.1.268-client.jar`.
+   It does not run `DOWNLOAD_MOJMAPS`; the mappings file is shipped in the
+   package. All processor libraries are already in `libraries/`.
+7. Copy the instance files into `<Prism data>/instances/LanRender-1.21.1`,
+   write `instance.cfg` with the bundled `JavaPath`, and write
+   `minecraft/config/lanrender.json` with the receiver host, port 25570, token,
+   `failOpen: true` and the default tuning values.
+8. Remove the unpack folder and, unless `--keep-cache` is given, the tar.
+
+### Why five local processors are enough
+
+The NeoForge installer normally runs six steps while installing the client.
+Only one of them, `DOWNLOAD_MOJMAPS`, needs internet: it fetches the Mojang
+client mappings file. The phone kit and the laptop builder both ship that file
+at `libraries/net/minecraft/client/1.21.1-20240808.144430/client-1.21.1-20240808.144430-mappings.txt`.
+The other five steps run from files that are already on disk after the package
+is copied into Prism. The A8 script reproduces their exact command lines with
+the bundled Java 21 and the libraries from the package. On the build VM, the
+five steps produced files byte-identical to the official installer, including
+the `.cache` files that ForgeWrapper checks.
+
+---
+
+## 6. Capabilities, limits and design notes
+
+### Draw paths
+
+Offloaded when connected:
+
+- Opaque and cutout chunk terrain layers, one batch per `renderSectionLayer`.
+- Large immediate draws above `immediateMinVertices` with vanilla
+  position/color or position/texture/color shaders.
+- Triangles, triangle strips, triangle fans, quads, debug lines and debug line
+  strips.
+- Textured and untextured batches; compact output for untextured batches.
+
+Kept on the local Minecraft path:
+
+- Sorted translucent chunk terrain. Its resort step uploads a new index buffer
+  after the mesh snapshot, so it stays local.
+- Sky, stars, clouds, weather and static buffers outside chunk layers.
+- Small immediate draws below the threshold.
+- Direct `BufferUploader` draws with custom shaders.
+- Mods that call raw OpenGL, use custom shaders with extra uniforms, render to
+  framebuffers or do post-processing.
+- `Mode.LINES`, `Mode.LINE_STRIP` and line widths other than 1.
+
+Not reproduced remotely:
+
+- Fog uniforms and fog blending.
+- Exact block-light color, held-light flicker, directional face shading, entity
+  hurt flash, potion glint, armor overlay, item glint and custom light maps.
+  The remote path uses lightmap UV2 with sky darken and gamma.
+- Overlay UV1, normals, custom vertex attributes and resource-pack core
+  shaders.
+
+### Known limits
+
+- **No in-game test yet.** Compilation and protocol tests do not prove every
+  mixin applies or that the picture is correct.
+- **CPU meshes in RAM.** Every static `VertexBuffer` keeps a CPU snapshot for
+  offloading and reconnects. This uses roughly the vertex and index byte size
+  of each visible chunk layer. Lower render distance reduces it. Even with
+  `enabled=false`, the upload hook still copies meshes.
 - **Synchronous LAN traffic.** Each chunk layer batch waits for one TCP round
   trip per frame. On a slow or busy link this can be slower than local drawing.
-  Performance was not measured. Chunk mesh uploads are one-time, but a moving
-  camera still needs new clipped vertices every frame; the link bandwidth and
-  client inflate cost then set the frame rate ceiling.
-- **Memory limit per frame.** Frames are limited to 160 MiB, and one batch
-  output is limited to 128 MiB. Extreme render distances on modded worlds can
-  exceed this; use a lower render distance.
-- **No encryption.** Traffic is plain TCP with zlib and a plain shared token.
-  Use it on a trusted LAN only.
-- **Protocol version 2** is not stable yet. Mod 0.2.0 requires receiver v2;
-  v0.1.0 clients and receivers do not interoperate with this version.
+  A moving camera needs new clipped vertices every frame; link bandwidth and
+  client inflate cost set the frame rate ceiling.
+- **Server cache memory.** The receiver holds parsed meshes up to `-cache-mb`
+  per connection (default 2048 MB). The cache is dropped on disconnect.
+- **Frame and batch limits.** Frames are limited to 160 MiB and one batch
+  output to 128 MiB. Very high render distances on modded worlds can exceed
+  this.
+- **No encryption.** Both the render protocol and the package server use plain
+  TCP/HTTP. The receiver uses a plain shared token. Use on a trusted LAN only.
+- **Protocol version 2 is not stable.** Mod 0.2.0 requires receiver v2;
+  version 0.1.0 clients and receivers do not interoperate with it.
+- **Android signing.** The APK is signed with a debug key, suitable for
+  sideloading.
+- **Android background limits.** Android can stop a foreground service under
+  extreme memory pressure or if the user force-stops the app. The partial ZIP
+  is then removed and the build starts again.
 
-## Build from source
+### Protocol and memory constants
 
-### Receiver
+| Constant | Value |
+| --- | --- |
+| Protocol version | 2 |
+| Render receiver port | 25570/tcp |
+| Package server port | 25571/tcp |
+| Frame size limit | 160 MiB |
+| Single request mesh limit | 96 MiB vertex, 32 MiB index |
+| Batch entry mesh limit | 32 MiB vertex, 16 MiB index |
+| Batch output limit | 128 MiB |
+| Batch entry count limit | 100000 |
+| Compression threshold | 256 bytes (zlib best speed) |
+| Receiver mesh cache default | 2048 MB per connection |
 
-Linux:
+---
 
-```bash
-cd receiver
-./build.sh        # tests, then builds dist/lanrender-receiver and .exe
+## 7. Verification status
+
+Checked in the build environment (Lubuntu VM, no display):
+
+- The mod builds with Gradle 9.2.1 and Java 21. Its 8 JUnit tests pass: 5
+  protocol unit tests and 3 live socket tests against the compiled Linux
+  receiver.
+- The receiver's 12 Go tests pass: projection, clipping, lighting, quad
+  expansion, frame compression, request codecs, batch request and response
+  codecs, mesh cache reuse, mesh revision replacement, AABB culling and compact
+  output.
+- `prism-offline` 1.1.0 builds and its 6 Go tests pass: Maven mapping, safe
+  path join, rendered install script checks (including the five offline
+  processor steps and absence of `DOWNLOAD_MOJMAPS`), token/host validation,
+  ZIP entry extraction and tar path traversal rejection.
+- A full laptop-side package build ran on the VM. All libraries and 3890 asset
+  objects were downloaded and checked, the official NeoForge installer ran
+  headless, and `prism-pack.tar` was created (about 1040 MiB). The served
+  `install-a8.sh` installed the package into a fake Prism data folder; 183
+  library files and 3891 asset files matched the reference build byte-for-byte,
+  and the installed Java runtime reported 21.0.13.1.
+- Starting ForgeWrapper from that installed layout with the bundled Java 21
+  runtime, installed libraries and dead HTTP/HTTPS proxies gave `Cache Hit!`
+  for all six NeoForge processors and started ModLauncher 11.0.5. It stopped
+  at `glfwInit failed` because the VM has no display.
+- The five offline NeoForge processor steps ran in about 14 s and produced
+  files byte-identical to the official installer, including both `.cache`
+  files. ForgeWrapper then gave six `Cache Hit!` lines and started ModLauncher
+  with dead proxies.
+- `android-app/build-apk.sh` built `release/lanrender-kit.apk` (7.9 MB,
+  debug-signed, signature verified).
+- The APK installed and ran on an Android 14 (API 34) x86_64 emulator. The
+  full flow worked: notification permission, system file picker saving
+  `lanrender-offline-kit.zip` in Downloads, foreground service downloading
+  4066 files (976 MiB) and writing a 1,038,845,373-byte ZIP in about 45 s, UI
+  showing "Kit ZIP saved.", and final notification posted. The ZIP passed
+  `unzip -t`; its `prism-pack.tar` had the same SHA-256 as a kit produced by the
+  same `KitBuilder` code on a desktop JVM (4073 tar entries: 175 libraries,
+  3890 asset objects, 5 instance files, Java runtime, mappings and
+  `data/client.lzma`).
+- After unzipping the desktop kit, the Linux build of `prism-offline serve`
+  served it. The A8 installer completed in 24 s on a fake Prism folder: 183
+  library files and 3891 asset files matched the reference build, and the
+  instance files and `lanrender.json` were complete. Launching ForgeWrapper
+  from that installed layout with the A8 Java 21 runtime and dead proxies gave
+  `Cache Hit!` six times and started ModLauncher; it stopped at `glfwInit failed`
+  because there is no display.
+
+Not checked:
+
+- The mod was not launched inside Minecraft in this environment. Mixin
+  application, in-game rendering, fast-path GL calls, visuals and performance
+  are unverified. Check `logs/latest.log` and the screen on the real client.
+- Prism Launcher was not installed or opened in this environment, and the
+  installer was not run on the real A8. The package server and install script
+  ran on the Linux VM. `prism-offline.exe` and the Windows kit files were
+  cross-compiled for Windows but were not run on Windows.
+- The `.bat` files were not run on Windows; the package server was run as the
+  Linux build of the same Go code.
+- The Android app was not run on a physical phone. The Cancel action and the
+  low-storage error path were not exercised.
+- The offline launch stopped at window creation on the VM, so Minecraft loading
+  after that point and in-game behavior with LanRender remain unverified.
+- No FPS or timing benchmark was run on an A8-6410 or on the receiver PC.
+
+---
+
+## 8. Repository layout
+
+```text
+.
+├── android-app/
+│   ├── AndroidManifest.xml
+│   ├── README.md
+│   ├── build-apk.sh
+│   ├── kit/                   # START-HERE.bat, README.txt, run-receiver.bat, mmc-pack.json
+│   ├── res/                   # strings, styles, launcher icon
+│   ├── src/org/lanrender/offlinekit/
+│   │   ├── KitBuilder.java    # pure Java downloader, tar writer, ZIP writer
+│   │   ├── KitService.java    # foreground service
+│   │   ├── KitState.java      # shared state
+│   │   └── MainActivity.java  # UI
+│   └── tools/KitBuilderCli.java
+├── docs/PROTOCOL.md           # TCP wire protocol version 2
+├── mod/
+│   ├── build.gradle
+│   ├── settings.gradle
+│   └── src/
+│       ├── main/java/dev/lanrender/
+│       │   ├── LanRenderConfig.java, LanRenderMod.java
+│       │   ├── client/        # RemoteRenderer, FastVertexRenderer, MeshSnapshot, ...
+│       │   ├── mixin/         # LevelRenderer, VertexBuffer, BufferUploader, ...
+│       │   ├── net/           # RemoteEngine, ReceiverClient
+│       │   └── protocol/      # Protocol, Frames
+│       ├── main/resources/lanrender.mixins.json
+│       ├── main/templates/META-INF/neoforge.mods.toml
+│       └── test/java/dev/lanrender/protocol/
+│           ├── ProtocolTest.java
+│           └── ReceiverIntegrationTest.java
+├── prism-offline/
+│   ├── build.go, download.go, jre.go, main.go, serve.go
+│   ├── main_test.go, main_helpers_test.go
+│   ├── install-a8.sh.tmpl
+│   ├── build.sh, build-windows.bat
+│   └── go.mod
+├── receiver/
+│   ├── main.go, protocol.go, engine.go, render.go
+│   ├── batch_test.go, engine_test.go
+│   ├── run-receiver.bat
+│   ├── build.sh, build-windows.bat
+│   └── go.mod
+├── INSTRUCTIONS.md            # setup, build and usage guide
+├── README.md
+└── LICENSE
 ```
 
-Windows 11 (Go 1.22+ in PATH):
+The local `release/` folder, build output, Gradle wrapper, debug keystore and
+downloaded packages are ignored by git. `release/` holds local deliverables
+such as `prism-offline.exe`, `prism-offline`, `lanrender-receiver.exe`,
+`lanrender-0.2.0.jar`, `lanrender-kit.apk`, batch scripts and copies of the
+docs.
 
-```bat
-cd receiver
-build-windows.bat
-```
+---
 
-### Mod
+## 9. Related documents
 
-Java 21 and Gradle 9.2.1 are required. On a normal PC:
+- [`INSTRUCTIONS.md`](INSTRUCTIONS.md) - setup, build, run and troubleshoot
+  steps for every flow.
+- [`docs/PROTOCOL.md`](docs/PROTOCOL.md) - complete protocol version 2 wire
+  format and receiver processing rules.
+- [`android-app/README.md`](android-app/README.md) - Android app source layout,
+  build and limits.
+- `android-app/kit/README.txt` - short steps placed inside the kit ZIP.
 
-```bash
-cd mod
-gradle build --no-daemon
-```
+---
 
-The Gradle wrapper jar is not stored in this repository. To add a wrapper,
-run `gradle wrapper --gradle-version 9.2.1` once in `mod/`; after that
-`./gradlew build --no-daemon` works.
-
-On a machine with little RAM, add `CI=true` to skip decompilation:
-
-```bash
-CI=true gradle build --no-daemon
-```
-
-The mod jar is written to `mod/build/libs/lanrender-0.2.0.jar`. The JUnit tests
-(`CI=true gradle test --no-daemon`) include a live socket test against
-`receiver/dist/lanrender-receiver`; build the receiver first or that test is
-skipped.
-
-### Offline Prism package tool
-
-Go 1.22 or newer is required. The tool has no third-party Go dependencies.
-
-```bash
-cd prism-offline
-./build.sh       # tests, then builds dist/prism-offline and .exe
-```
-
-Windows 11 (Go 1.22+ in PATH):
-
-```bat
-cd prism-offline
-build-windows.bat
-```
-
-For delivery, `prism-offline.exe`, `prism-offline`, `run-prism-offline.bat` and
-`lanrender-0.2.0.jar` are copied to the local `release/` folder; `release/` is
-not stored in git. The package (`prism-pack/prism-pack.tar`, about 1.04 GB) is
-built on the laptop by `prism-offline build` or `prism-offline run` and is not
-stored in git either.
-
-### Android kit app
-
-Needs JDK 21, Android SDK platform 34, build-tools 34.0.0 and `zip`. The APK is
-built without Gradle. Put `release/prism-offline.exe`, `release/lanrender-0.2.0.jar`
-and `release/lanrender-receiver.exe` in `release/`, then run:
-
-```bash
-ANDROID_SDK_ROOT=/path/to/android-sdk android-app/build-apk.sh
-```
-
-The script compiles the resources with `aapt2`, compiles the Java sources with
-`javac`, converts them with `d8`, aligns and signs with a local debug key, and
-writes `release/lanrender-kit.apk`. The signing key is `android-app/debug.keystore`
-(not in git); delete it to generate a new one. The app embeds `prism-offline.exe`,
-the receiver, the mod and the kit text files in its assets.
-
-The download/tar/zip code is in `android-app/src/org/lanrender/offlinekit/KitBuilder.java`
-and has no Android dependencies. It can be tested on a desktop JVM with the
-`org.json` jar and `android-app/tools/KitBuilderCli.java`:
-
-```bash
-javac --release 8 -cp json.jar -d /tmp/kitclasses \
-  android-app/src/org/lanrender/offlinekit/KitBuilder.java \
-  android-app/tools/KitBuilderCli.java
-java -cp /tmp/kitclasses:json.jar org.lanrender.offlinekit.KitBuilderCli \
-  out-kit.zip kitdir tmpdir
-```
-
-`kitdir` must hold `START-HERE.bat`, `README.txt`, `run-receiver.bat`,
-`mmc-pack.json`, `prism-offline.exe`, `lanrender-receiver.exe` and
-`lanrender-0.2.0.jar`. The Android build script stages these from
-`android-app/kit/` and `release/`.
-
-## Repository layout
-
-- `mod/` - NeoForge 1.21.1 mod (Java 21, ModDevGradle 2.0.150).
-- `receiver/` - Go receiver app, tests, and build scripts.
-- `prism-offline/` - Go builder and LAN server that make an offline Prism
-  package for the A8 PC, plus the A8 install script template.
-- `android-app/` - Android kit app (Java, no Gradle) that downloads everything
-  on a phone and writes the offline kit ZIP for an internet-free laptop.
-- `docs/PROTOCOL.md` - TCP wire protocol (version 2).
-- `LICENSE` - MIT.
-
-## License
+## 10. License
 
 MIT. See [LICENSE](LICENSE).
