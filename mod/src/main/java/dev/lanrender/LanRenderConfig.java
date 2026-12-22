@@ -19,6 +19,7 @@ import java.util.Locale;
 public final class LanRenderConfig {
     public static final String ENGINE_ARENA = "arena";
     public static final String ENGINE_CLASSIC = "classic";
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     public boolean enabled = true;
     public String receiverHost = "127.0.0.1";
@@ -48,13 +49,16 @@ public final class LanRenderConfig {
     /** Alternate 10 s of custom terrain and 10 s of stock terrain, then log frame times (local mode only). */
     public boolean abTiming = false;
 
-    public static LanRenderConfig load(Path configDir) {
+    /**
+     * Reads file values with defaults for missing keys, without writing the
+     * file and without JVM property overrides. Used by the config screen.
+     */
+    public static LanRenderConfig read(Path configDir) {
         Path file = configDir.resolve("lanrender.json");
-        Gson gson = new GsonBuilder().setPrettyPrinting().create();
         LanRenderConfig config = new LanRenderConfig();
         if (Files.exists(file)) {
             try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-                LanRenderConfig parsed = gson.fromJson(reader, LanRenderConfig.class);
+                LanRenderConfig parsed = GSON.fromJson(reader, LanRenderConfig.class);
                 if (parsed != null) {
                     config = parsed;
                 }
@@ -63,14 +67,31 @@ public final class LanRenderConfig {
             }
         }
         config.clamp();
+        return config;
+    }
+
+    /** Writes the config file and returns false if the write failed. */
+    public static boolean save(Path configDir, LanRenderConfig config) {
+        if (config == null) {
+            return false;
+        }
+        config.clamp();
+        Path file = configDir.resolve("lanrender.json");
         try {
             Files.createDirectories(configDir);
             try (Writer writer = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
-                gson.toJson(config, writer);
+                GSON.toJson(config, writer);
             }
+            return true;
         } catch (IOException e) {
             LanRenderMod.LOGGER.warn("Could not write {}: {}", file, e.toString());
+            return false;
         }
+    }
+
+    public static LanRenderConfig load(Path configDir) {
+        LanRenderConfig config = read(configDir);
+        save(configDir, config);
         // Apply JVM property overrides after writing so launch flags do not
         // overwrite the values stored in the config file.
         config.applyOverrides();
