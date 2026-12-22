@@ -89,20 +89,6 @@ func TestTokenAndHostPatterns(t *testing.T) {
 	}
 }
 
-func TestExtractTarGzRejectsTraversal(t *testing.T) {
-	dir := t.TempDir()
-	bad := filepath.Join(dir, "bad.tar.gz")
-	if err := writeTestTarGz(bad, "../escape.txt"); err != nil {
-		t.Fatal(err)
-	}
-	if err := extractTarGz(bad, filepath.Join(dir, "out")); err == nil {
-		t.Fatal("extractTarGz accepted a path outside the destination")
-	}
-	if _, err := os.Stat(filepath.Join(dir, "escape.txt")); err == nil {
-		t.Fatal("extracted file escaped the destination")
-	}
-}
-
 func TestExtractZipEntry(t *testing.T) {
 	dir := t.TempDir()
 	zipPath := filepath.Join(dir, "in.jar")
@@ -137,5 +123,19 @@ func TestExtractZipEntry(t *testing.T) {
 	}
 	if err := extractZipEntry(zipPath, "data/missing", filepath.Join(dir, "out", "missing")); err == nil {
 		t.Fatal("extractZipEntry accepted a missing entry")
+	}
+}
+
+func TestExtractTarGzRejectsTraversal(t *testing.T) {
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "bad.tar.gz")
+	if err := writeTestTarGz(bad, "../escape.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := extractTarGz(bad, filepath.Join(dir, "out")); err == nil {
+		t.Fatal("extractTarGz accepted a path outside the destination")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "escape.txt")); err == nil {
+		t.Fatal("extracted file escaped the destination")
 	}
 }
