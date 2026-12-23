@@ -3,6 +3,7 @@ package dev.lanrender.client;
 import com.mojang.blaze3d.systems.RenderSystem;
 import dev.lanrender.LanRenderConfig;
 import dev.lanrender.LanRenderMod;
+import dev.lanrender.chunky.ChunkyAutoPregen;
 import dev.lanrender.net.RemoteEngine;
 import net.minecraft.client.Minecraft;
 
@@ -223,8 +224,11 @@ public final class PerformanceEngine {
         frameActive = false;
     }
 
-    /** True when the game window has no focus and world drawing can pause. */
+    /** True when world drawing can pause: cover screen active or window has no focus. */
     public static boolean shouldSkipRender() {
+        if (ChunkyAutoPregen.isPreparing()) {
+            return true;
+        }
         if (!backgroundThrottle) {
             return false;
         }

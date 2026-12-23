@@ -21,8 +21,10 @@ laptop needs no internet to install Prism or play.
 For local play without a receiver, the LanRender mod contains its own custom
 engine: a new 16-byte arena terrain renderer with one growable arena per
 region, a simplified 20-byte classic fallback, region multi-draw submission,
-adaptive chunk upload pacing, a background throttle and tuned G1GC flags. No
-third-party performance mods are installed. It keeps vanilla video quality.
+adaptive chunk upload pacing, a background throttle and tuned G1GC flags. It
+keeps vanilla video quality unless you pick lower video settings. The Lubuntu
+laptop adds optional NeoForge optimization mods (Sodium and others; see
+[Extra optimization mods](#extra-optimization-mods-installed-on-the-laptop)).
 See [`docs/PERFORMANCE_ENGINE.md`](docs/PERFORMANCE_ENGINE.md) and
 [`docs/RENDER_ENGINE_REWRITE.md`](docs/RENDER_ENGINE_REWRITE.md).
 
@@ -120,8 +122,10 @@ offline.
   draws do not allocate a region key.
 - Ship a custom local engine in the mod for the A8: 16-byte arena engine,
   growable region arenas, multi-draw, simplified classic fallback, adaptive
-  upload pacing, background throttle and hot-path cleanup. No third-party
-  performance mods are installed and no video setting is lowered.
+  upload pacing, background throttle and hot-path cleanup. The mod by itself
+  needs no third-party performance mods. On the A8 laptop, optional NeoForge
+  optimization mods (Sodium and others) are installed and low video settings
+  are used to reach playable frame rates.
 - Limit compact terrain uploads per frame based on a moving average frame time.
   A chunk that waits draws with its stock VBO until the next frame has room.
 - Pause world drawing while the window has no focus. Game logic still ticks.
@@ -450,6 +454,44 @@ the world.
   writes a warning.
 - Both keys are in the in-game config screen under **New world Chunky
   pre-generation**.
+- While the cover screen is up, the mod skips world drawing (the same frame
+  skip used by the background throttle), so CPU and GPU time go to generation
+  instead of the hidden world.
+
+### Extra optimization mods (installed on the laptop)
+
+The Lubuntu laptop also has a set of NeoForge 1.21.1 optimization mods. The
+jars are kept in `release/optimization-mods/` with hashes in `meta.json`.
+
+| Mod | Version | Role |
+| --- | --- | --- |
+| Sodium | 0.8.15 | Fast chunk renderer, mesh builder and culling. |
+| Sodium Extra | 0.9.7 | Extra Sodium video options. Needs Sodium 0.8.15. |
+| Better Block Entities | 1.3.4 | Static mesh rendering for chests, signs, beds, bells and pots. Needs Sodium. |
+| EntityCulling | 1.12.3 | Skips entities and block entities hidden behind blocks. |
+| More Culling | 1.0.11 | Culls hidden block faces, signs, clouds, rain and item frames. Needs Cloth Config. |
+| BadOptimizations | 3.0.1 | Lightmap/sky caching and small render-path savings. |
+| Lithium | 0.15.4 | Faster game logic, physics, AI and chunk work. |
+| FerriteCore | 7.0.3 | Lower memory use for models and block states. |
+| ModernFix | 5.29.0 | Faster startup, dynamic resources and bug fixes. |
+| Noisium | 2.3.0 | Faster world generation noise. |
+| Ksyxis | 1.4.6 | Stops the 5 x 5 spawn chunks from staying loaded. |
+| Clumps | 19.0.0.1 | Merges nearby XP orbs to cut server work. |
+| Chunky | 1.4.23 | Chunk pre-generation, started by the cover screen. |
+| Spark | 1.10.124 | Profiler for finding slow game code. |
+
+When Sodium is installed, it draws terrain and LanRender turns off its own offload
+and local terrain hooks (the log shows `Sodium/Embeddium detected`). The
+LanRender config stays in local mode and the Chunky cover screen still works.
+If you remove Sodium, the LanRender arena engine turns on again at the next
+start.
+
+Keep these video options for the A8 laptop: `renderDistance:2`,
+`simulationDistance:5`, `graphicsMode:0` (Fast), `particles:0`, `ao:false`,
+`renderClouds:"false"`, `biomeBlendRadius:0`, `mipmapLevels:2`,
+`entityDistanceScaling:0.5`, `entityShadows:false`, `fullscreen:false`, `maxFps:60`
+and `enableVsync:false`. Do not raise Render Distance or pick Fancy graphics in
+Video Settings; each step costs many frames on this CPU and GPU.
 
 Set `localOptimizations` or `localTerrainBatching` to `false` to return to pure
 stock local rendering. Restart the game after a change. A new version of
