@@ -2,6 +2,7 @@ package dev.lanrender.client;
 
 import dev.lanrender.LanRenderConfig;
 import dev.lanrender.LanRenderMod;
+import dev.lanrender.chunky.ChunkyAutoPregen;
 import dev.lanrender.net.RemoteEngine;
 import net.minecraft.client.Minecraft;
 import net.neoforged.api.distmarker.Dist;
@@ -10,6 +11,7 @@ import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
 import net.neoforged.neoforge.common.NeoForge;
 
@@ -30,10 +32,22 @@ public final class LanRenderClient {
             RemoteEngine.get().reconnectNow();
             TerrainEngine.requestReset();
             PerformanceEngine.requestResetAbTiming();
+            if (ChunkyAutoPregen.isPreparing()) {
+                Minecraft.getInstance().setScreen(new ChunkyCoverScreen());
+            }
         });
         NeoForge.EVENT_BUS.addListener(ClientPlayerNetworkEvent.LoggingOut.class, event -> {
             RemoteEngine.get().disconnect();
             TerrainEngine.requestReset();
+            ChunkyAutoPregen.onClientLeave();
+        });
+        NeoForge.EVENT_BUS.addListener(ClientTickEvent.Post.class, event -> {
+            if (ChunkyAutoPregen.isPreparing()) {
+                Minecraft minecraft = Minecraft.getInstance();
+                if (minecraft.player != null && !(minecraft.screen instanceof ChunkyCoverScreen)) {
+                    minecraft.setScreen(new ChunkyCoverScreen());
+                }
+            }
         });
     }
 

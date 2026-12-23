@@ -422,6 +422,34 @@ Config keys in `config/lanrender.json`:
 | `adaptiveUploadBudget` | `true` | Shrink the compact terrain upload budget when frame time rises. |
 | `uploadBudgetKiB` | `2048` | Fast-frame compact terrain upload budget per frame (64 to 65536 KiB). |
 | `abTiming` | `false` | Alternate 10 s of custom terrain and 10 s of stock terrain, then log frame times. Local mode only. |
+| `chunkyAutoPregen` | `true` | Run Chunky once when a new singleplayer world is created and show a cover screen until it finishes. Needs the Chunky mod. |
+| `chunkyAutoRadius` | `500` | Radius in blocks around spawn for automatic Chunky pre-generation (16 to 30000). |
+
+### Chunky auto pre-generation for new worlds
+
+When you create a new singleplayer world and the Chunky mod is installed, the
+mod starts a Chunky task for the Overworld: a circle with radius
+`chunkyAutoRadius` blocks (default 500) around spawn, concentric pattern. A
+cover screen fills the game window and shows progress, chunks per second and
+the estimated time left. It blocks keyboard, mouse and scroll input and ignores
+Esc, so you cannot play until the task finishes. It is not a pause screen, so
+the integrated server and Chunky keep working while it is shown. When Chunky
+reports completion, the screen shows `World ready` for a moment and then opens
+the world.
+
+- New worlds are detected from the world creation screen. Existing worlds do
+  not start automatically and their files stay unchanged.
+- The marker `.lanrender-chunky.json` in the world folder stores `pending` with
+  the radius while generation is active and `done` when it finishes. A done
+  world opens normally next time.
+- If you leave a world while Chunky is still running, the pending marker makes
+  the next entry resume pre-generation from scratch for the same radius.
+- If the Chunky task stops before completion, the cover screen closes after
+  about 3 seconds and the world opens; the pending marker tries again on the
+  next entry. If Chunky is not installed, the world opens normally and the log
+  writes a warning.
+- Both keys are in the in-game config screen under **New world Chunky
+  pre-generation**.
 
 Set `localOptimizations` or `localTerrainBatching` to `false` to return to pure
 stock local rendering. Restart the game after a change. A new version of

@@ -42,6 +42,8 @@ class LanRenderConfigTest {
         config.adaptiveUploadBudget = false;
         config.uploadBudgetKiB = 1024;
         config.abTiming = true;
+        config.chunkyAutoPregen = false;
+        config.chunkyAutoRadius = 750;
 
         assertTrue(LanRenderConfig.save(dir, config));
         LanRenderConfig loaded = LanRenderConfig.read(dir);
@@ -64,6 +66,8 @@ class LanRenderConfigTest {
         assertFalse(loaded.adaptiveUploadBudget);
         assertEquals(1024, loaded.uploadBudgetKiB);
         assertTrue(loaded.abTiming);
+        assertFalse(loaded.chunkyAutoPregen);
+        assertEquals(750, loaded.chunkyAutoRadius);
     }
 
     @Test
@@ -77,6 +81,7 @@ class LanRenderConfigTest {
         config.uploadBudgetKiB = 1;
         config.immediateMinVertices = -5;
         config.terrainEngine = "missing";
+        config.chunkyAutoRadius = 1;
 
         assertTrue(LanRenderConfig.save(dir, config));
         LanRenderConfig loaded = LanRenderConfig.read(dir);
@@ -89,5 +94,6 @@ class LanRenderConfigTest {
         assertEquals(64, loaded.uploadBudgetKiB);
         assertEquals(0, loaded.immediateMinVertices);
         assertEquals(LanRenderConfig.ENGINE_ARENA, loaded.terrainEngine);
+        assertEquals(16, loaded.chunkyAutoRadius);
     }
 }

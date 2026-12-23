@@ -48,6 +48,10 @@ public final class LanRenderConfig {
     public int uploadBudgetKiB = 2048;
     /** Alternate 10 s of custom terrain and 10 s of stock terrain, then log frame times (local mode only). */
     public boolean abTiming = false;
+    /** Auto-run Chunky pre-generation on new worlds and hold a cover screen until it finishes. Needs the Chunky mod. */
+    public boolean chunkyAutoPregen = true;
+    /** Radius in blocks around spawn for automatic Chunky pre-generation. */
+    public int chunkyAutoRadius = 500;
 
     /**
      * Reads file values with defaults for missing keys, without writing the
@@ -115,6 +119,7 @@ public final class LanRenderConfig {
         autoReconnectMs = Math.max(100, autoReconnectMs);
         immediateMinVertices = Math.max(0, Math.min(1_000_000, immediateMinVertices));
         uploadBudgetKiB = Math.max(64, Math.min(65536, uploadBudgetKiB));
+        chunkyAutoRadius = Math.max(16, Math.min(30000, chunkyAutoRadius));
         if (terrainEngine == null) {
             terrainEngine = ENGINE_ARENA;
         }

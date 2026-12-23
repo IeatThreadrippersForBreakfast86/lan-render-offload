@@ -11,7 +11,8 @@
     "RenderSystemMixin",
     "RenderTypeMixin",
     "TextureStateShardMixin",
-    "VertexBufferMixin"
+    "VertexBufferMixin",
+    "WorldOpenFlowsMixin"
   ],
   "mixins": [],
   "injectors": {

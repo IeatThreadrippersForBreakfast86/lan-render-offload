@@ -35,6 +35,7 @@ public final class LanRenderConfigScreen extends OptionsSubScreen {
     private EditBox autoReconnectBox;
     private EditBox uploadBudgetBox;
     private EditBox immediateMinVerticesBox;
+    private EditBox chunkyRadiusBox;
 
     public LanRenderConfigScreen(Screen lastScreen, Options options) {
         super(lastScreen, options, Component.literal("LAN Render Offload Settings"));
@@ -96,6 +97,14 @@ public final class LanRenderConfigScreen extends OptionsSubScreen {
         this.immediateMinVerticesBox = numberEdit("Immediate min vertices", this.config.immediateMinVertices, 7,
                 "Immediate draws below this vertex count stay on the local GPU.");
         addEditRow("Immediate min", this.immediateMinVerticesBox);
+        this.list.addSmall(header("New world Chunky pre-generation"), null);
+        this.list.addSmall(
+                toggle("Auto pre-generate", "When you create a new world, run Chunky around spawn and keep a cover screen up until it finishes. Needs the Chunky mod.",
+                        this.config.chunkyAutoPregen, value -> this.config.chunkyAutoPregen = value),
+                null);
+        this.chunkyRadiusBox = numberEdit("Chunky radius blocks", this.config.chunkyAutoRadius, 5,
+                "Radius in blocks around spawn for automatic pre-generation. Default: 500.");
+        addEditRow("Chunky radius", this.chunkyRadiusBox);
         this.list.addSmall(info("Launch flags -Dlanrender.* override host, port, token and enabled."), null);
     }
 
@@ -196,6 +205,11 @@ public final class LanRenderConfigScreen extends OptionsSubScreen {
             showStatus("Immediate min must be 0 to 1000000 vertices.");
             return;
         }
+        Integer chunkyRadius = parse(this.chunkyRadiusBox, 16, 30000);
+        if (chunkyRadius == null) {
+            showStatus("Chunky radius must be 16 to 30000 blocks.");
+            return;
+        }
 
         this.config.receiverHost = host;
         this.config.receiverPort = port;
@@ -205,6 +219,7 @@ public final class LanRenderConfigScreen extends OptionsSubScreen {
         this.config.autoReconnectMs = autoReconnect;
         this.config.uploadBudgetKiB = uploadBudget;
         this.config.immediateMinVertices = immediateMinVertices;
+        this.config.chunkyAutoRadius = chunkyRadius;
 
         if (!LanRenderConfig.save(FMLPaths.CONFIGDIR.get(), this.config)) {
             showStatus("Could not write config/lanrender.json.");
