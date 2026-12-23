@@ -454,9 +454,11 @@ In local mode the mod does not contact the receiver. The engine combines:
   index buffer and one multi-draw call per visible region. The `classic`
   fallback uses the simplified 20-byte page engine.
 - Adaptive upload pacing from `PerformanceEngine`: 2 MiB per frame on fast
-  frames, 1 MiB above 60 Hz frame time, 512 KiB above 22 ms and 128 KiB above
-  33 ms. One chunk is always allowed to make progress. Delayed chunks draw
-  with the stock path, so the picture is unchanged.
+  frames, 1 MiB above 17.5 ms frame time, 512 KiB above 19 ms and 128 KiB
+  above 28 ms. Frame time is the full interval between level render starts,
+  so dropped frames lower the budget. One chunk is always allowed to make
+  progress. Delayed chunks draw with the stock path, so the picture is
+  unchanged.
 - Background throttle: world drawing pauses while the window is unfocused.
 - Hot-path cleanup: cached region keys, volatile config copies, no render-type
   stack work when offload is off, and no 32-byte CPU snapshot in local mode.

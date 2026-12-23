@@ -16,7 +16,9 @@ import java.util.Locale;
  * <ul>
  *   <li>Skips world rendering while the window is not focused, so an idle
  *   alt-tabbed game does not burn CPU or shared GPU memory bandwidth.</li>
- *   <li>Tracks a moving average frame time at the level render step.</li>
+ *   <li>Tracks a moving average of the full frame interval between level
+ *   render starts, so a dropped frame lowers the upload budget even when the
+ *   render step itself was short.</li>
  *   <li>Limits how many compact terrain bytes are copied to GPU pages in one
  *   frame. A chunk that waits keeps its normal Minecraft VBO and draws with
  *   the stock path for that frame, so the picture is unchanged. When frames
@@ -28,8 +30,10 @@ import java.util.Locale;
  */
 public final class PerformanceEngine {
     private static final int MIN_UPLOAD_BUDGET_BYTES = 128 * 1024;
-    private static final long SLOW_FRAME_NS = 22_000_000L;
-    private static final long VERY_SLOW_FRAME_NS = 33_000_000L;
+    private static final long NEAR_TARGET_FRAME_NS = 17_500_000L;
+    private static final long SLOW_FRAME_NS = 19_000_000L;
+    private static final long VERY_SLOW_FRAME_NS = 28_000_000L;
+    private static final long MAX_FRAME_INTERVAL_NS = 250_000_000L;
     private static final long LOG_INTERVAL_MS = 60_000L;
     private static final long AB_PHASE_NANOS = 10_000_000_000L;
     private static final long AB_MIN_FRAME_NANOS = 1_000_000L;
@@ -42,7 +46,7 @@ public final class PerformanceEngine {
     private static volatile boolean abCustomPhase = true;
 
     private static long averageFrameNanos = 16_666_667L;
-    private static long frameStartNanos;
+    private static long lastFrameStartNanos;
     private static boolean frameActive;
     private static int uploadBytesThisFrame;
     private static int uploadsThisFrame;
@@ -95,7 +99,15 @@ public final class PerformanceEngine {
         if (abTiming) {
             recordAbFrameStart(now);
         }
-        frameStartNanos = now;
+        if (!frameActive && lastFrameStartNanos != 0L) {
+            long frameInterval = now - lastFrameStartNanos;
+            // Ignore long gaps from menus, world loads, or a refocus after
+            // background throttle.
+            if (frameInterval >= AB_MIN_FRAME_NANOS && frameInterval <= MAX_FRAME_INTERVAL_NS) {
+                averageFrameNanos = (averageFrameNanos * 7L + frameInterval) / 8L;
+            }
+        }
+        lastFrameStartNanos = now;
         frameActive = true;
         uploadBytesThisFrame = 0;
         uploadsThisFrame = 0;
@@ -119,6 +131,8 @@ public final class PerformanceEngine {
         abCustomSumNanos = 0L;
         abStockFrames = 0;
         abStockSumNanos = 0L;
+        averageFrameNanos = 16_666_667L;
+        lastFrameStartNanos = 0L;
     }
 
     /** Resets A/B counters on the render thread, for example when a world loads. */
@@ -207,10 +221,6 @@ public final class PerformanceEngine {
             return;
         }
         frameActive = false;
-        long elapsed = System.nanoTime() - frameStartNanos;
-        if (elapsed > 1_000_000L && elapsed < 2_000_000_000L) {
-            averageFrameNanos = (averageFrameNanos * 7L + elapsed) / 8L;
-        }
     }
 
     /** True when the game window has no focus and world drawing can pause. */
@@ -270,7 +280,7 @@ public final class PerformanceEngine {
         if (averageFrameNanos >= SLOW_FRAME_NS) {
             return Math.min(maxUploadBytesPerFrame, 512 * 1024);
         }
-        if (averageFrameNanos >= 16_666_667L) {
+        if (averageFrameNanos >= NEAR_TARGET_FRAME_NS) {
             return Math.min(maxUploadBytesPerFrame, 1024 * 1024);
         }
         return maxUploadBytesPerFrame;
